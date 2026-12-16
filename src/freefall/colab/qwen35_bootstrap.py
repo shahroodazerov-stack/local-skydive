@@ -7,9 +7,17 @@ Run this inside Colab (the notebook writes it to /content/qwen35_bootstrap.py):
     !python /content/qwen35_bootstrap.py --status
     !python /content/qwen35_bootstrap.py --stop
 
-It starts vLLM with the GPTQ-Int4 checkpoint (about 22.8 GiB of weights, so an
-A100 40 GB or newer GPU is required; a free 16 GB T4 and a 24 GB L4 are
-refused with a clear message), protects it with a random API key, opens a Cloudflare quick
+Two serving backends (``--backend auto`` picks one from the GPU):
+
+* vLLM with the GPTQ-Int4 checkpoint (about 22.8 GiB of weights) on GPUs with
+  30 GB or more (A100 40/80 GB, H100, L40S). Fastest. vLLM is installed on the
+  first run if the runtime does not have it.
+* llama.cpp (``llama-server``) with a GGUF quant and the MoE expert weights of
+  the first layers kept in CPU RAM (``--n-cpu-moe``), so the same model runs on
+  a free 16 GB T4 or a 24 GB L4. llama-server is compiled once for the GPU
+  (about 5 to 12 minutes) and cached in Google Drive when Drive is mounted.
+
+It protects the server with a random API key, opens a Cloudflare quick
 tunnel unless --tunnel-url is given, checks the public endpoint, then prints
 one machine-readable line:
 
@@ -22,19 +30,21 @@ endpoint for the `colab:` provider. Nothing here is imported by Freefall.
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import json
 import os
 import re
 import secrets
 import shutil
 import signal
+import struct
 import subprocess
 import sys
 import time
 import urllib.error
 import urllib.request
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
 STATE_PATH = Path("/content/freefall-colab-state.json")
 VLLM_LOG = Path("/content/freefall-vllm.log")
@@ -47,6 +57,47 @@ DEFAULT_HF_MODEL = "Qwen/Qwen3.5-35B-A3B-GPTQ-Int4"
 DEFAULT_SERVED_NAME = "qwen3.5-35b-a3b"
 MIN_VRAM_GB = 30.0
 MARKER = "FREEFALL_COLAB_READY"
+# llama.cpp backend (T4 / L4 / any GPU under 30 GB).
+LLAMA_LOG = Path("/content/freefall-llama-server.log")
+LLAMA_BUILD_LOG = Path("/content/freefall-llama-build.log")
+SERVER_PID = Path("/content/freefall-llama-server.pid")
+KEY_FILE = Path("/content/freefall-api-key.txt")
+LLAMA_SRC = Path("/content/llama.cpp")
+LLAMA_BIN_DIR = Path("/content/freefall-llama")
+MODELS_DIR = Path("/content/freefall-models")
+DRIVE_ROOT = Path("/content/drive/MyDrive")
+DRIVE_CACHE = DRIVE_ROOT / "freefall-cache"
+LLAMA_REPO_URL = "https://github.com/ggml-org/llama.cpp"
+DEFAULT_GGUF_REPO = "unsloth/Qwen3.5-35B-A3B-GGUF"
+HF_BASE = "https://huggingface.co"
+SERVER_WORDS = {"vllm": "vllm", "llamacpp": "llama-server"}
+# Best quality first. A quant that fits entirely on the GPU always wins; with
+# offload, fewer CPU-resident experts matter more than a slightly better quant.
+QUANT_PREFERENCE = (
+    "Q8_0",
+    "UD-Q6_K_XL",
+    "Q6_K",
+    "UD-Q5_K_XL",
+    "Q5_K_M",
+    "UD-Q4_K_XL",
+    "Q4_K_M",
+    "Q4_K_S",
+    "IQ4_XS",
+    "IQ4_NL",
+    "UD-Q3_K_XL",
+    "Q3_K_M",
+    "Q3_K_S",
+    "UD-IQ3_XXS",
+    "UD-Q2_K_XL",
+    "Q2_K",
+)
+QUANT_RE = re.compile(
+    r"((?:UD-)?(?:IQ\d_[A-Z]+|Q\d_K_[A-Z]+|Q\d_K|Q\d_\d|BF16|F16|F32|MXFP4(?:_MOE)?))(?:-\d{5}-of-\d{5})?\.gguf$",
+    re.IGNORECASE,
+)
+SHARD_RE = re.compile(r"-(\d{5})-of-(\d{5})\.gguf$")
+OOM_RE = re.compile(r"out of memory|cudaMalloc failed|failed to allocate|unable to allocate", re.IGNORECASE)
+GIB = 1024.0**3
 READY_RE = re.compile(r"https://[a-zA-Z0-9-]+\.trycloudflare\.com")
 
 
@@ -112,11 +163,12 @@ def require_gpu(min_vram_gb: float = MIN_VRAM_GB) -> tuple[str, float]:
         )
     if vram < min_vram_gb:
         raise SystemExit(
-            f"{name} has {vram:.1f} GB of GPU memory, but Qwen3.5-35B-A3B vision needs at least "
+            f"{name} has {vram:.1f} GB of GPU memory, but Qwen3.5-35B-A3B with vLLM needs at least "
             f"{min_vram_gb:.0f} GB. The GPTQ-Int4 checkpoint is about 22.8 GiB before the vision encoder, "
             "KV cache and CUDA overhead. A free Colab T4 (16 GB) cannot hold it, and a 24 GB L4 reports "
-            "only about 22.5 GiB usable, so it is too small as well. Switch to a Colab A100 40 GB or 80 GB "
-            "runtime (Runtime > Change runtime type), or use a smaller Qwen model."
+            "only about 22.5 GiB usable, so it is too small as well. Use --backend llamacpp (or the default "
+            "--backend auto), which keeps part of the model in CPU RAM and runs on T4 and L4, or switch to a "
+            "Colab A100 40 GB or 80 GB runtime (Runtime > Change runtime type)."
         )
     return name, vram
 
@@ -199,20 +251,20 @@ def _stop_pid(pid: int, must_contain: str) -> None:
 def stop_services() -> bool:
     state = load_state() or {}
     stopped = False
-    for key in ("tunnel_pid", "vllm_pid"):
+    for key, word in (("tunnel_pid", "cloudflared"), ("vllm_pid", "vllm"), ("server_pid", "llama-server")):
         pid = state.get(key)
         if isinstance(pid, int):
-            _stop_pid(pid, "vllm" if key == "vllm_pid" else "cloudflared")
+            _stop_pid(pid, word)
             stopped = True
     # Fall back to pid files if the state file was lost or corrupted.
-    for path, must in ((TUNNEL_PID, "cloudflared"), (VLLM_PID, "vllm")):
+    for path, must in ((TUNNEL_PID, "cloudflared"), (VLLM_PID, "vllm"), (SERVER_PID, "llama-server")):
         try:
             pid = int(path.read_text(encoding="utf-8").strip())
         except (OSError, ValueError):
             continue
         _stop_pid(pid, must)
         stopped = True
-    for path in (STATE_PATH, VLLM_PID, TUNNEL_PID):
+    for path in (STATE_PATH, VLLM_PID, TUNNEL_PID, SERVER_PID, KEY_FILE):
         try:
             path.unlink()
         except OSError:
@@ -231,9 +283,16 @@ def _proc_matches(pid: int, word: str) -> bool:
 
 
 def state_services_alive(state: dict) -> bool:
-    """True when the vLLM process (and quick tunnel, if any) is still running."""
+    """True when the model server (and quick tunnel, if any) is still running."""
     vllm_pid = state.get("vllm_pid")
-    if not isinstance(vllm_pid, int) or not _proc_matches(vllm_pid, "vllm"):
+    server_pid = state.get("server_pid")
+    if isinstance(vllm_pid, int):
+        if not _proc_matches(vllm_pid, "vllm"):
+            return False
+    elif isinstance(server_pid, int):
+        if not _proc_matches(server_pid, "llama-server"):
+            return False
+    else:
         return False
     tunnel_pid = state.get("tunnel_pid")
     if isinstance(tunnel_pid, int) and not _proc_matches(tunnel_pid, "cloudflared"):
@@ -241,14 +300,23 @@ def state_services_alive(state: dict) -> bool:
     return True
 
 
-def wait_healthy(port: int, api_key: str, served_name: str, proc: subprocess.Popen | None, timeout_s: float) -> None:
+def wait_healthy(
+    port: int,
+    api_key: str,
+    served_name: str,
+    proc: subprocess.Popen | None,
+    timeout_s: float,
+    log_path: Path | None = None,
+    label: str = "vLLM",
+) -> None:
     deadline = time.monotonic() + timeout_s
     base = f"http://127.0.0.1:{port}"
+    log_path = log_path or VLLM_LOG
     while time.monotonic() < deadline:
         if proc is not None and proc.poll() is not None:
-            tail = _tail(VLLM_LOG)
+            tail = _tail(log_path)
             raise SystemExit(
-                "vLLM stopped before the model was ready (is the GPU big enough, or is the model gated?). "
+                f"{label} stopped before the model was ready (is the GPU big enough, or is the model gated?). "
                 f"Last log lines:\n{tail}"
             )
         try:
@@ -262,7 +330,7 @@ def wait_healthy(port: int, api_key: str, served_name: str, proc: subprocess.Pop
         except Exception:
             pass
         time.sleep(2.0)
-    raise SystemExit(f"vLLM did not become ready in {timeout_s:.0f} s. Last log lines:\n{_tail(VLLM_LOG)}")
+    raise SystemExit(f"{label} did not become ready in {timeout_s:.0f} s. Last log lines:\n{_tail(log_path)}")
 
 
 def vllm_argv(args: argparse.Namespace, api_key: str, max_len: int) -> list[str]:
@@ -295,6 +363,24 @@ def vllm_argv(args: argparse.Namespace, api_key: str, max_len: int) -> list[str]
         "--quantization",
         "moe_wna16",
     ]
+
+
+def in_colab() -> bool:
+    return Path("/content").is_dir() or bool(os.environ.get("COLAB_RELEASE_TAG"))
+
+
+def _pip_install(*packages: str) -> None:
+    log("installing " + " ".join(packages) + " (first run only, a few minutes)")
+    done = subprocess.run([sys.executable, "-m", "pip", "install", "-q", *packages], text=True)
+    if done.returncode != 0:
+        raise SystemExit(f"pip install {' '.join(packages)} failed (exit {done.returncode}); see the cell output.")
+
+
+def ensure_vllm() -> None:
+    """Install vLLM when this Colab runtime does not have it yet."""
+    if importlib.util.find_spec("vllm") is not None or not in_colab():
+        return
+    _pip_install("vllm>=0.17.0")
 
 
 def start_vllm(args: argparse.Namespace, api_key: str, max_len: int) -> subprocess.Popen:
@@ -450,6 +536,480 @@ def start_tunnel(args: argparse.Namespace, api_key: str) -> tuple[str, int | Non
         raise
 
 
+# --------------------------------------------------------------------------
+# llama.cpp backend
+
+
+def memory_available_gb() -> float:
+    """MemAvailable from /proc/meminfo in GiB; 0.0 when unknown."""
+    try:
+        for line in Path("/proc/meminfo").read_text(encoding="utf-8").splitlines():
+            if line.startswith("MemAvailable:"):
+                return float(line.split()[1]) / (1024.0**2)
+    except (OSError, ValueError, IndexError):
+        pass
+    return 0.0
+
+
+def cuda_arch() -> str:
+    """Compute capability as CMake wants it, e.g. '75' for a T4, '89' for an L4."""
+    exe = shutil.which("nvidia-smi")
+    if exe:
+        try:
+            out = subprocess.run(
+                [exe, "--query-gpu=compute_cap", "--format=csv,noheader"],
+                capture_output=True,
+                text=True,
+                timeout=15,
+                check=True,
+            ).stdout.strip()
+            cap = out.splitlines()[0].strip()
+            if re.fullmatch(r"\d+\.\d+", cap):
+                return cap.replace(".", "")
+        except Exception:
+            pass
+    name, _ = gpu_info()
+    for word, arch in (("T4", "75"), ("L4", "89"), ("A100", "80"), ("H100", "90"), ("V100", "70"), ("L40", "89")):
+        if word in name.upper():
+            return arch
+    return "75"
+
+
+def _run_logged(argv: list[str], log_path: Path, cwd: str | None = None, env: dict | None = None) -> None:
+    with open(log_path, "ab", buffering=0) as fh:
+        fh.write(("\n$ " + " ".join(argv) + "\n").encode())
+        done = subprocess.run(argv, stdout=fh, stderr=subprocess.STDOUT, cwd=cwd, env=env)
+    if done.returncode != 0:
+        raise SystemExit(f"{argv[0]} failed (exit {done.returncode}). Last log lines:\n{_tail(log_path, 40)}")
+
+
+def ensure_llama_server(arch: str, ref: str = "", jobs: int = 0) -> str:
+    """Path to a CUDA llama-server for this GPU: cached, from Drive, or built now."""
+    local = LLAMA_BIN_DIR / f"sm{arch}" / "llama-server"
+    if local.exists() and os.access(local, os.X_OK):
+        return str(local)
+    cached = DRIVE_CACHE / f"llama-server-sm{arch}"
+    local.parent.mkdir(parents=True, exist_ok=True)
+    if cached.exists():
+        shutil.copy2(cached, local)
+        local.chmod(0o755)
+        log(f"llama-server restored from Google Drive cache ({cached})")
+        return str(local)
+    if not shutil.which("cmake"):
+        _pip_install("cmake")
+    env = dict(os.environ)
+    cuda_bin = "/usr/local/cuda/bin"
+    if Path(cuda_bin).is_dir() and cuda_bin not in env.get("PATH", ""):
+        env["PATH"] = cuda_bin + os.pathsep + env.get("PATH", "")
+    if not shutil.which("nvcc", path=env.get("PATH")):
+        raise SystemExit("nvcc (the CUDA compiler) was not found; this runtime cannot build llama.cpp with CUDA.")
+    _write_private(LLAMA_BUILD_LOG, "")
+    log(f"building llama.cpp for CUDA sm_{arch} (one time, about 5-12 minutes); log: {LLAMA_BUILD_LOG}")
+    if not (LLAMA_SRC / "CMakeLists.txt").exists():
+        clone = ["git", "clone", "--depth", "1"]
+        if ref:
+            clone += ["--branch", ref]
+        _run_logged([*clone, LLAMA_REPO_URL, str(LLAMA_SRC)], LLAMA_BUILD_LOG, env=env)
+    build = LLAMA_SRC / "build"
+    _run_logged(
+        [
+            "cmake",
+            "-S",
+            str(LLAMA_SRC),
+            "-B",
+            str(build),
+            "-DCMAKE_BUILD_TYPE=Release",
+            "-DGGML_CUDA=ON",
+            f"-DCMAKE_CUDA_ARCHITECTURES={arch}",
+            "-DBUILD_SHARED_LIBS=OFF",
+            "-DLLAMA_CURL=OFF",
+            "-DLLAMA_BUILD_TESTS=OFF",
+            "-DLLAMA_BUILD_EXAMPLES=OFF",
+        ],
+        LLAMA_BUILD_LOG,
+        env=env,
+    )
+    _run_logged(
+        [
+            "cmake",
+            "--build",
+            str(build),
+            "--config",
+            "Release",
+            "-j",
+            str(jobs or (os.cpu_count() or 2)),
+            "--target",
+            "llama-server",
+        ],
+        LLAMA_BUILD_LOG,
+        env=env,
+    )
+    built = build / "bin" / "llama-server"
+    if not built.exists():
+        raise SystemExit(f"llama.cpp built but {built} is missing. Last log lines:\n{_tail(LLAMA_BUILD_LOG, 40)}")
+    shutil.copy2(built, local)
+    local.chmod(0o755)
+    if DRIVE_ROOT.is_dir():
+        try:
+            DRIVE_CACHE.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(local, cached)
+            log(f"llama-server cached in Google Drive: {cached}")
+        except OSError as exc:
+            log(f"could not cache llama-server in Drive ({exc}); the next runtime builds it again")
+    return str(local)
+
+
+def _hf_headers() -> dict:
+    headers = {"User-Agent": "freefall-colab/1"}
+    token = os.environ.get("HF_TOKEN") or os.environ.get("HUGGING_FACE_HUB_TOKEN")
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    return headers
+
+
+def hf_tree(repo: str) -> list[tuple[str, int]]:
+    """(path, size in bytes) of every file in a Hugging Face model repo."""
+    url = f"{HF_BASE}/api/models/{quote(repo, safe='/')}/tree/main?recursive=true"
+    req = urllib.request.Request(url, headers=_hf_headers())
+    try:
+        with urllib.request.urlopen(req, timeout=60) as resp:
+            rows = json.loads(resp.read(8 * 1024 * 1024).decode("utf-8"))
+    except Exception as exc:
+        raise SystemExit(f"Could not list {repo} on Hugging Face ({type(exc).__name__}: {exc}).") from None
+    out = []
+    for row in rows if isinstance(rows, list) else []:
+        if not isinstance(row, dict) or row.get("type") != "file":
+            continue
+        path = row.get("path")
+        lfs = row.get("lfs") if isinstance(row.get("lfs"), dict) else {}
+        size = lfs.get("size") or row.get("size") or 0
+        if isinstance(path, str) and isinstance(size, int):
+            out.append((path, size))
+    return out
+
+
+def gguf_quants(files: list[tuple[str, int]]) -> dict[str, tuple[list[str], int]]:
+    """Quant tag -> (sorted shard paths, total bytes). mmproj files excluded."""
+    groups: dict[str, list[tuple[str, int]]] = {}
+    for path, size in files:
+        base = path.rsplit("/", 1)[-1]
+        if not base.lower().endswith(".gguf") or base.lower().startswith("mmproj"):
+            continue
+        m = QUANT_RE.search(base)
+        if not m:
+            continue
+        groups.setdefault(m.group(1).upper(), []).append((path, size))
+    return {tag: (sorted(p for p, _ in rows), sum(s for _, s in rows)) for tag, rows in groups.items()}
+
+
+def pick_mmproj(files: list[tuple[str, int]]) -> str | None:
+    """The vision projector file, F16 preferred (a T4 has no fast BF16)."""
+    names = [p for p, _ in files if p.rsplit("/", 1)[-1].lower().startswith("mmproj") and p.lower().endswith(".gguf")]
+
+    def precision(path: str) -> str:
+        base = path.rsplit("/", 1)[-1].lower()[: -len(".gguf")]
+        return base.removeprefix("mmproj").lstrip("-_").rsplit("-", 1)[-1]
+
+    for want in ("f16", "bf16", "f32"):
+        for p in names:
+            if precision(p) == want:
+                return p
+    return names[0] if names else None
+
+
+def gpu_capacity_gb(vram_gb: float, overhead_gb: float) -> float:
+    """GPU memory left for weights after the vision encoder, KV cache and buffers."""
+    return max(0.0, vram_gb - overhead_gb)
+
+
+def choose_quant(
+    quants: dict[str, tuple[list[str], int]],
+    vram_gb: float,
+    ram_gb: float,
+    overhead_gb: float,
+    preferred: str = "",
+) -> str:
+    """Pick the quant to run, given GPU and free CPU memory."""
+    if preferred:
+        tag = preferred.upper()
+        if tag not in quants:
+            raise SystemExit(f"quant {preferred} is not in this repo; available: {', '.join(sorted(quants))}")
+        return tag
+    gpu = gpu_capacity_gb(vram_gb, overhead_gb)
+    ram = max(0.0, ram_gb * 0.75)
+    # Experts in CPU RAM run on Colab's few vCPUs: keep that share small.
+    fast_ram = max(0.0, ram_gb * 0.6)
+    ordered = [q for q in QUANT_PREFERENCE if q in quants]
+    if not ordered:
+        raise SystemExit(f"no known GGUF quant in this repo; found: {', '.join(sorted(quants)) or 'none'}")
+    sizes = {q: quants[q][1] / GIB for q in ordered}
+    for q in ordered:  # fits entirely on the GPU
+        if sizes[q] <= gpu:
+            return q
+    for q in ordered:  # under 40% on the CPU, with RAM to spare
+        cpu = sizes[q] - gpu
+        if cpu <= 0.4 * sizes[q] and cpu <= fast_ram:
+            return q
+    for q in ordered:  # whatever fits at all
+        if sizes[q] - gpu <= ram:
+            return q
+    smallest = min(ordered, key=lambda q: sizes[q])
+    raise SystemExit(
+        f"Not enough memory for Qwen3.5-35B-A3B: GPU {vram_gb:.1f} GB and {ram_gb:.1f} GB free RAM; the smallest "
+        f"quant ({smallest}) is {sizes[smallest]:.1f} GB. Use a High-RAM or bigger GPU runtime."
+    )
+
+
+def download_hf(repo: str, path: str, dest_dir: Path) -> Path:
+    """Download one repo file (resumable through huggingface_hub when present)."""
+    dest = dest_dir / path
+    if dest.exists() and dest.stat().st_size > 0:
+        return dest
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        if importlib.util.find_spec("hf_transfer") is not None:
+            os.environ.setdefault("HF_HUB_ENABLE_HF_TRANSFER", "1")
+        from huggingface_hub import hf_hub_download  # type: ignore[import-not-found]
+
+        return Path(hf_hub_download(repo_id=repo, filename=path, local_dir=str(dest_dir)))
+    except ImportError:
+        pass
+    url = f"{HF_BASE}/{quote(repo, safe='/')}/resolve/main/{quote(path)}"
+    tmp = dest.with_suffix(dest.suffix + ".part")
+    req = urllib.request.Request(url, headers=_hf_headers())
+    with urllib.request.urlopen(req, timeout=120) as resp, open(tmp, "wb") as fh:
+        shutil.copyfileobj(resp, fh, 8 * 1024 * 1024)
+    os.replace(tmp, dest)
+    return dest
+
+
+# GGUF value types (gguf spec v3).
+_GGUF_SCALARS = {0: "B", 1: "b", 2: "H", 3: "h", 4: "I", 5: "i", 6: "f", 7: "?", 10: "Q", 11: "q", 12: "d"}
+
+
+def _gguf_read(fh, fmt: str):
+    size = struct.calcsize("<" + fmt)
+    data = fh.read(size)
+    if len(data) != size:
+        raise ValueError("truncated GGUF header")
+    return struct.unpack("<" + fmt, data)[0]
+
+
+def _gguf_string(fh) -> str:
+    n = _gguf_read(fh, "Q")
+    if n > 1 << 24:
+        raise ValueError("GGUF string too long")
+    return fh.read(n).decode("utf-8", "replace")
+
+
+def _gguf_value(fh, vtype: int):
+    if vtype in _GGUF_SCALARS:
+        return _gguf_read(fh, _GGUF_SCALARS[vtype])
+    if vtype == 8:
+        return _gguf_string(fh)
+    if vtype == 9:
+        item_type = _gguf_read(fh, "I")
+        count = _gguf_read(fh, "Q")
+        if item_type in _GGUF_SCALARS:
+            fmt = _GGUF_SCALARS[item_type]
+            fh.seek(struct.calcsize("<" + fmt) * count, 1)  # arrays (vocab, scores) are skipped
+            return None
+        for _ in range(count):
+            _gguf_value(fh, item_type)
+        return None
+    raise ValueError(f"unknown GGUF value type {vtype}")
+
+
+def gguf_tensor_bytes(path: Path) -> tuple[dict[str, object], dict[str, int]]:
+    """(metadata scalars, tensor name -> bytes) from a GGUF file's header."""
+    size = path.stat().st_size
+    with open(path, "rb") as fh:
+        if fh.read(4) != b"GGUF":
+            raise ValueError(f"{path} is not a GGUF file")
+        version = _gguf_read(fh, "I")
+        if version < 2:
+            raise ValueError("GGUF v1 is not supported")
+        n_tensors = _gguf_read(fh, "Q")
+        n_kv = _gguf_read(fh, "Q")
+        meta: dict[str, object] = {}
+        for _ in range(n_kv):
+            key = _gguf_string(fh)
+            vtype = _gguf_read(fh, "I")
+            value = _gguf_value(fh, vtype)
+            if value is not None:
+                meta[key] = value
+        infos: list[tuple[str, int]] = []
+        for _ in range(n_tensors):
+            name = _gguf_string(fh)
+            n_dims = _gguf_read(fh, "I")
+            fh.seek(8 * n_dims + 4, 1)  # dims, type
+            infos.append((name, _gguf_read(fh, "Q")))
+        align = int(meta.get("general.alignment", 32) or 32)
+        start = fh.tell()
+        start += (-start) % align
+    infos.sort(key=lambda row: row[1])
+    out: dict[str, int] = {}
+    data_size = size - start
+    for i, (name, offset) in enumerate(infos):
+        end = infos[i + 1][1] if i + 1 < len(infos) else data_size
+        out[name] = max(0, end - offset)
+    return meta, out
+
+
+def moe_layout(paths: list[Path]) -> tuple[int, list[int], int]:
+    """(block count, expert bytes per layer, non-expert bytes) over all shards."""
+    blocks = 0
+    per_layer: dict[int, int] = {}
+    other = 0
+    for path in paths:
+        meta, tensors = gguf_tensor_bytes(path)
+        for key, value in meta.items():
+            if key.endswith(".block_count") and isinstance(value, int):
+                blocks = max(blocks, value)
+        for name, nbytes in tensors.items():
+            m = re.match(r"blk\.(\d+)\..*_exps", name)
+            if m:
+                layer = int(m.group(1))
+                per_layer[layer] = per_layer.get(layer, 0) + nbytes
+            else:
+                other += nbytes
+    blocks = blocks or (max(per_layer) + 1 if per_layer else 0)
+    return blocks, [per_layer.get(i, 0) for i in range(blocks)], other
+
+
+def n_cpu_moe_for(expert_bytes: list[int], other_bytes: int, capacity_gb: float) -> int:
+    """Fewest leading layers whose experts must live in CPU RAM to fit the GPU."""
+    budget = capacity_gb * GIB - other_bytes
+    total = sum(expert_bytes)
+    for n in range(len(expert_bytes) + 1):
+        if total - sum(expert_bytes[:n]) <= budget:
+            return n
+    return len(expert_bytes)
+
+
+def llama_argv(
+    binary: str,
+    model: Path,
+    mmproj: Path | None,
+    args: argparse.Namespace,
+    ctx: int,
+    n_cpu_moe: int,
+) -> list[str]:
+    argv = [
+        binary,
+        "-m",
+        str(model),
+        "--host",
+        "127.0.0.1",
+        "--port",
+        str(args.port),
+        "--alias",
+        args.served_model_name,
+        "--api-key-file",
+        str(KEY_FILE),
+        "-c",
+        str(ctx),
+        "-ngl",
+        "999",
+        "--n-cpu-moe",
+        str(n_cpu_moe),
+        "-fa",
+        "on",
+        "--jinja",
+        "-np",
+        "1",
+        "-t",
+        str(max(1, os.cpu_count() or 2)),
+        "-b",
+        "2048",
+        "-ub",
+        "1024",
+        "--cache-type-k",
+        "q8_0",
+        "--cache-type-v",
+        "q8_0",
+        "--reasoning-format",
+        "deepseek",
+        "--no-webui",
+    ]
+    if mmproj is not None:
+        argv[3:3] = ["--mmproj", str(mmproj)]
+    return argv
+
+
+def start_llama(argv: list[str], api_key: str) -> subprocess.Popen:
+    # The key sits in a 0600 file, never on the command line.
+    _write_private(KEY_FILE, api_key + "\n")
+    _write_private(LLAMA_LOG, "")
+    log_file = open(LLAMA_LOG, "ab", buffering=0)
+    try:
+        proc = subprocess.Popen(
+            argv,
+            stdin=subprocess.DEVNULL,
+            stdout=log_file,
+            stderr=subprocess.STDOUT,
+            cwd="/content" if Path("/content").is_dir() else None,
+            start_new_session=True,
+        )
+    except OSError as exc:
+        raise SystemExit(f"Could not start llama-server ({exc}).") from None
+    finally:
+        log_file.close()
+    _write_private(SERVER_PID, str(proc.pid))
+    log(f"llama-server starting (pid {proc.pid}), log: {LLAMA_LOG}")
+    return proc
+
+
+def prepare_llamacpp(args: argparse.Namespace, vram: float) -> tuple[str, Path, Path | None, str, int, int]:
+    """Build/download everything: (binary, model, mmproj, quant, n_cpu_moe, ctx)."""
+    arch = cuda_arch()
+    binary = args.llama_server or ensure_llama_server(arch, args.llamacpp_ref)
+    files = hf_tree(args.gguf_repo)
+    quants = gguf_quants(files)
+    ram = memory_available_gb()
+    ctx = args.max_model_len or 16384
+    overhead = args.gpu_overhead_gb
+    quant = choose_quant(quants, vram, ram, overhead, args.quant)
+    shards, total = quants[quant]
+    mm = None if args.no_vision else pick_mmproj(files)
+    if mm is None and not args.no_vision:
+        log("warning: no mmproj file in the repo; Qwen will not see screenshots")
+    log(f"downloading {args.gguf_repo} {quant} ({total / GIB:.1f} GiB) to {MODELS_DIR}")
+    local = [download_hf(args.gguf_repo, path, MODELS_DIR) for path in shards]
+    mmproj = download_hf(args.gguf_repo, mm, MODELS_DIR) if mm else None
+    if args.n_cpu_moe >= 0:
+        n_cpu = args.n_cpu_moe
+    else:
+        try:
+            blocks, experts, other = moe_layout(local)
+            n_cpu = n_cpu_moe_for(experts, other, gpu_capacity_gb(vram, overhead))
+            log(f"{blocks} layers; experts of the first {n_cpu} stay in CPU RAM ({ram:.1f} GB free)")
+        except (OSError, ValueError, struct.error) as exc:
+            n_cpu = 99
+            log(f"could not read the GGUF layout ({exc}); keeping all experts in CPU RAM")
+    return binary, local[0], mmproj, quant, n_cpu, ctx
+
+
+def run_llamacpp(args: argparse.Namespace, api_key: str, vram: float) -> tuple[subprocess.Popen, str, int, int]:
+    """Start llama-server, adding CPU offload and retrying on out-of-memory."""
+    binary, model, mmproj, quant, n_cpu, ctx = prepare_llamacpp(args, vram)
+    attempts = 0
+    while True:
+        attempts += 1
+        proc = start_llama(llama_argv(binary, model, mmproj, args, ctx, n_cpu), api_key)
+        try:
+            wait_healthy(
+                args.port, api_key, args.served_model_name, proc, args.start_timeout, LLAMA_LOG, "llama-server"
+            )
+            return proc, quant, n_cpu, ctx
+        except SystemExit:
+            _stop_pid(proc.pid, "llama-server")
+            if attempts >= 5 or not OOM_RE.search(_tail(LLAMA_LOG, 200)):
+                raise
+            n_cpu += 6
+            log(f"GPU ran out of memory; retrying with experts of {n_cpu} layers in CPU RAM")
+
+
 def build_state(
     args: argparse.Namespace,
     api_key: str,
@@ -459,21 +1019,26 @@ def build_state(
     vram: float,
     vllm_pid: int,
     tunnel_pid: int | None,
+    *,
+    backend: str = "vllm",
+    extra: dict | None = None,
 ) -> dict:
-    return {
+    state = {
         "base_url": base_url,
         "api_key": api_key,
         "model": args.served_model_name,
-        "served_model": args.model,
-        "backend": "vllm",
+        "served_model": args.model if backend == "vllm" else getattr(args, "gguf_repo", DEFAULT_GGUF_REPO),
+        "backend": backend,
         "gpu": gpu,
         "vram_gb": round(vram, 1),
         "max_model_len": max_len,
-        "vllm_pid": vllm_pid,
         "tunnel_pid": tunnel_pid,
         "pid": os.getpid(),
         "ready_at": time.time(),
     }
+    state["vllm_pid" if backend == "vllm" else "server_pid"] = vllm_pid
+    state.update(extra or {})
+    return state
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -498,7 +1063,27 @@ def main(argv: list[str] | None = None) -> int:
         "--tunnel-url", default="", help="your own public tunnel URL, e.g. from ngrok or Tailscale Funnel"
     )
     parser.add_argument("--api-key", default="", help="override the random API key (not recommended)")
-    parser.add_argument("--stop", action="store_true", help="stop the vLLM server and tunnel started here")
+    parser.add_argument(
+        "--backend",
+        choices=("auto", "vllm", "llamacpp"),
+        default="auto",
+        help="auto: vLLM on GPUs with --min-vram-gb or more, llama.cpp with CPU expert offload below (T4, L4)",
+    )
+    parser.add_argument("--gguf-repo", default=DEFAULT_GGUF_REPO, help="llama.cpp: Hugging Face GGUF repo")
+    parser.add_argument("--quant", default="", help="llama.cpp: GGUF quant, e.g. Q4_K_M (default: best that fits)")
+    parser.add_argument(
+        "--n-cpu-moe", type=int, default=-1, help="llama.cpp: layers whose experts stay in CPU RAM (-1 = computed)"
+    )
+    parser.add_argument(
+        "--gpu-overhead-gb",
+        type=float,
+        default=3.2,
+        help="llama.cpp: GPU memory kept for the vision encoder, KV cache and buffers",
+    )
+    parser.add_argument("--llama-server", default="", help="llama.cpp: use this llama-server binary (skip the build)")
+    parser.add_argument("--llamacpp-ref", default="", help="llama.cpp: git tag or branch to build (default: latest)")
+    parser.add_argument("--no-vision", action="store_true", help="llama.cpp: skip the mmproj vision encoder")
+    parser.add_argument("--stop", action="store_true", help="stop the model server and tunnel started here")
     parser.add_argument("--status", action="store_true", help="print the READY line if the server state is saved")
     args = parser.parse_args(argv)
 
@@ -523,21 +1108,39 @@ def main(argv: list[str] | None = None) -> int:
         # A previous run crashed or its tunnel died: clean up before starting fresh.
         stop_services()
 
-    name, vram = require_gpu(args.min_vram_gb)
-    log(f"GPU: {name} ({vram:.1f} GB)")
+    backend = args.backend
+    if backend == "auto":
+        name, vram = gpu_info()
+        backend = "llamacpp" if 0.0 < vram < args.min_vram_gb else "vllm"
+    if backend == "vllm":
+        name, vram = require_gpu(args.min_vram_gb)
+    else:
+        name, vram = require_gpu(8.0)
+    log(f"GPU: {name} ({vram:.1f} GB); backend: {backend}")
     api_key = args.api_key.strip() or secrets.token_hex(24)
-    max_len = args.max_model_len or (16384 if vram < 70.0 else 32768)
-    vllm = start_vllm(args, api_key, max_len)
+    extra: dict = {}
+    if backend == "vllm":
+        max_len = args.max_model_len or (16384 if vram < 70.0 else 32768)
+        ensure_vllm()
+        server = start_vllm(args, api_key, max_len)
+        word = "vllm"
+    else:
+        server, quant, n_cpu, max_len = run_llamacpp(args, api_key, vram)
+        word = "llama-server"
+        extra = {"quant": quant, "n_cpu_moe": n_cpu}
     try:
-        wait_healthy(args.port, api_key, args.served_model_name, vllm, args.start_timeout)
+        if backend == "vllm":
+            wait_healthy(args.port, api_key, args.served_model_name, server, args.start_timeout)
         base_url, tunnel_pid = start_tunnel(args, api_key)
         if tunnel_pid is None:
             # A user-supplied tunnel is not checked by start_tunnel; test it before READY.
             wait_public(base_url, api_key)
     except BaseException:
-        _stop_pid(vllm.pid, "vllm")
+        _stop_pid(server.pid, word)
         raise
-    state = build_state(args, api_key, max_len, base_url, name, vram, vllm.pid, tunnel_pid)
+    state = build_state(
+        args, api_key, max_len, base_url, name, vram, server.pid, tunnel_pid, backend=backend, extra=extra
+    )
     write_state(state)
     emit_ready(state)
     # A detached bootstrap exits now; vLLM and cloudflared stay in their own sessions.

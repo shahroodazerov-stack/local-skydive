@@ -7,16 +7,27 @@ Freefall can use **Qwen3.5-35B-A3B** (35B total / 3B active, multimodal MoE) run
 
 The model stays in Colab; Freefall sends screen frames and commands to it over an HTTPS tunnel protected by a random API key. Your Mac still runs the same safety gate, modes (Dry-run, Background, Drive, Guide), and Esc-twice stop.
 
-## Hardware: use A100 40 GB or 80 GB (not T4 or L4)
+## Hardware: any Colab GPU with 15 GB or more
 
-| Colab GPU | Memory | Works? |
-|---|---|---|
-| T4 (free tier) | 16 GB | **No.** The Int4 checkpoint alone is far larger than this. The bootstrap stops with a clear message instead of running out of memory. |
-| L4 (Colab Pro) | 24 GB (about 22.5 GiB usable) | **No.** The `Qwen/Qwen3.5-35B-A3B-GPTQ-Int4` files total about 22.8 GiB before the vision encoder, KV cache and CUDA overhead, so a 24 GB L4 cannot hold the full model. The bootstrap refuses it rather than failing later with an OOM. |
-| A100 40 GB / 80 GB | 40 / 80 GB | **Yes.** Choose A100 40 GB for a 16k context (default) or A100 80 GB for 32k; both fit the model with room for the vision encoder and KV cache. |
-| H100 / H200 / L40S | 80 / 141 / 48 GB | Yes, if your Colab account offers them. |
+`--backend auto` (the default) picks the server from the GPU it finds:
 
-The bootstrap uses vLLM 0.17 or newer with the official `Qwen/Qwen3.5-35B-A3B-GPTQ-Int4` checkpoint, `qwen3` reasoning parser, `qwen3_coder` tool parser, up to four images per prompt, one sequence, and `--trust-remote-code`. Qwen thinks by default; the Freefall `colab:` provider sends `chat_template_kwargs: {"enable_thinking": false}` so command lines start sooner. Start with `decider=local` if you do not have an OpenAI key. The vLLM API key is passed in `VLLM_API_KEY`, not on the process command line.
+| Colab GPU | Memory | Backend | What to expect |
+|---|---|---|---|
+| A100 40 GB / 80 GB, H100, L40S | 40-80 GB | **vLLM**, `Qwen/Qwen3.5-35B-A3B-GPTQ-Int4` | Fastest. Whole model on the GPU; 16k context on 40 GB, 32k on 70 GB+. |
+| L4 (Colab Pro) | 24 GB (about 22.5 GiB usable) | **llama.cpp**, GGUF from `unsloth/Qwen3.5-35B-A3B-GGUF` | A Q4 quant (about 19 GiB) fits almost or entirely on the GPU. Good speed. |
+| T4 (free tier) | 16 GB | **llama.cpp**, GGUF | The MoE expert weights of the first layers stay in CPU RAM (`--n-cpu-moe`). Works; slower per step. On the free tier (about 12 GB RAM) a Q3 quant is picked; with **High-RAM** a Q4. |
+| V100, CPU only | | | Not supported. |
+
+How the llama.cpp route works:
+
+- The first run compiles `llama-server` with CUDA for exactly your GPU (about 5 to 12 minutes). If Google Drive is mounted at `/content/drive` (the notebook's first cell has a switch), the binary is cached in `MyDrive/freefall-cache/` and the next runtime skips the build.
+- It lists the GGUF repo through the Hugging Face API and picks the best quant that fits: entirely on the GPU if possible, otherwise one that keeps under 40 % of the weights in CPU RAM. `--quant Q4_K_M` overrides this.
+- It reads the downloaded GGUF headers to compute exactly how many layers' experts must live in CPU RAM, starts `llama-server` with the vision projector (`mmproj`, F16), flash attention, an 8-bit KV cache and `--jinja`, and if the GPU still runs out of memory it retries with more layers offloaded.
+- The API key is written to a `0600` key file (`--api-key-file`), never put on the command line.
+
+Bootstrap flags for this route: `--backend llamacpp`, `--quant`, `--n-cpu-moe N`, `--gguf-repo`, `--gpu-overhead-gb` (default 3.2), `--llama-server /path` (skip the build), `--llamacpp-ref <tag>` (pin a llama.cpp version) and `--no-vision`.
+
+The vLLM route uses vLLM 0.17 or newer with the official `Qwen/Qwen3.5-35B-A3B-GPTQ-Int4` checkpoint, `qwen3` reasoning parser, `qwen3_coder` tool parser, up to four images per prompt, one sequence, and `--trust-remote-code`. vLLM is installed automatically the first time if the runtime does not have it. Qwen thinks by default; the Freefall `colab:` provider sends `chat_template_kwargs: {"enable_thinking": false}` so command lines start sooner (both servers support it). Start with `decider=local` if you do not have an OpenAI key. The vLLM API key is passed in `VLLM_API_KEY`, not on the process command line.
 
 ## Route 1: Google Colab MCP (`freefall colab start`)
 
@@ -25,7 +36,7 @@ Freefall speaks MCP as a client to Google Colab. There are two Colab MCP servers
 | Transport | Server | When to use |
 |---|---|---|
 | `http` | Hosted endpoint `https://colaboratory.googleapis.com/mcp` | Full runtime management: lists/creates runtimes and sessions, executes code. Needs a Google OAuth access token with the `colaboratory` scope and a Google Cloud quota project. |
-| `stdio` | Open-source bridge `googlecolab/colab-mcp` (`uvx --from git+https://github.com/googlecolab/colab-mcp colab-mcp`) | Bridges to a Colab tab in your browser. No OAuth token, but you must be signed in to Colab and the tab must run an A100 40/80 GB runtime. If no tab is connected, Freefall calls `open_colab_browser_connection`, which opens a Colab scratch tab and waits up to 60 s; switch that tab to A100 before the wait ends. Then Freefall adds, runs and deletes a temporary code cell for each step. Tools appear after connection through `notifications/tools/list_changed`. For automatic runtime selection, use the hosted MCP endpoint or the notebook route. |
+| `stdio` | Open-source bridge `googlecolab/colab-mcp` (`uvx --from git+https://github.com/googlecolab/colab-mcp colab-mcp`) | Bridges to a Colab tab in your browser. No OAuth token, but you must be signed in to Colab and the tab must run a GPU runtime (A100 fastest; L4 or T4 work through llama.cpp). If no tab is connected, Freefall calls `open_colab_browser_connection`, which opens a Colab scratch tab and waits up to 60 s; switch that tab to a GPU runtime before the wait ends. Then Freefall adds, runs and deletes a temporary code cell for each step. Tools appear after connection through `notifications/tools/list_changed`. For automatic runtime selection, use the hosted MCP endpoint or the notebook route. |
 
 ```bash
 # Hosted endpoint (auto picks http when FREEFALL_COLAB_ACCESS_TOKEN is set)
@@ -34,8 +45,8 @@ freefall colab start
 
 # Local browser bridge (auto picks stdio when no token is set)
 # 1. Install uv (https://docs.astral.sh/uv/) and sign in at https://colab.research.google.com.
-# 2. Keep an A100 (40 GB or 80 GB) Colab tab connected, or be ready to switch the
-#    scratch tab that Freefall opens to A100 within 60 seconds.
+# 2. Keep a GPU Colab tab connected (A100 fastest; L4/T4 work), or be ready to switch
+#    the scratch tab that Freefall opens to a GPU runtime within 60 seconds.
 # 3. Then:
 freefall colab start --transport stdio
 
@@ -45,7 +56,7 @@ freefall colab start --transport http --runtime-id abc123 --timeout 1800
 
 What `start` does:
 
-1. Lists runtimes and reuses a suitable one (40 GB+ GPU), or asks for eligible runtime specs (A100 80 GB/40 GB, H100/H200/L40S; T4, L4, V100 are skipped because they cannot hold the model). A new runtime needs a fresh UUID as `requestId`.
+1. Lists runtimes and reuses the best suitable one, or asks for eligible runtime specs in this order: H100/H200, A100 80 GB/40 GB, L40S, then L4, then T4 (V100 and CPU are skipped). A new runtime needs a fresh UUID as `requestId`.
 2. Reuses the saved session when the runtime matches, or opens a Jupyter session on that runtime.
 3. Uploads the bootstrap script to `/content/freefall_qwen35_bootstrap.py` and starts it detached (so the MCP tool's 600-second limit never cuts off the first model download). Each `execute_code` call uses a new `executionId` UUID. A stale state file from an older run is removed before launch. With the stdio browser bridge, Freefall adds and runs a temporary code cell and deletes it afterwards.
 4. Polls `/content/freefall-colab-state.json` until the script prints `FREEFALL_COLAB_READY {...}`: base URL, random API key, model name, GPU. The bootstrap verifies the vLLM server and the public tunnel before it writes that line.
@@ -93,11 +104,11 @@ The stdio bridge needs client support for `notifications/tools/list_changed`; Fr
 freefall colab notebook --out Freefall_Qwen35_Colab.ipynb
 ```
 
-Open the notebook in Google Colab. Pick **Runtime > Change runtime type > A100 GPU (40 GB or 80 GB)** and run all cells. The notebook:
+Open the notebook in Google Colab. Pick **Runtime > Change runtime type** and a GPU (A100 is fastest; L4 and the free T4 work through llama.cpp), then run all cells. The notebook:
 
-- installs `vllm>=0.17.0`;
+- lets you mount Google Drive to cache the llama.cpp build (optional);
 - writes `/content/qwen35_bootstrap.py` (same file as `scripts/colab/qwen35_bootstrap.py`);
-- starts vLLM on `127.0.0.1:8000` with a random API key;
+- starts vLLM (A100-class GPUs, installed on first use) or llama.cpp (T4, L4) on `127.0.0.1:8000` with a random API key;
 - downloads `cloudflared` and opens a Cloudflare quick tunnel (or pass your own tunnel URL with `--tunnel-url`);
 - prints one line:
 
@@ -136,16 +147,19 @@ Useful bootstrap flags inside Colab:
 
 | Symptom | Fix |
 |---|---|
-| `has 15.0 GB of GPU memory, but Qwen3.5-35B-A3B vision needs at least 30 GB` | Switch the Colab runtime to A100 40 GB/80 GB. The free T4 (16 GB) and L4 (24 GB, about 22.5 GiB usable) cannot hold the 22.8 GiB Int4 checkpoint plus the vision encoder and KV cache. |
-| `no eligible Colab GPU with at least 40 GB VRAM` | Your account is not eligible for A100/H100/L40S right now (quota or capacity), or only T4/L4 specs are offered. Try again later, pick an A100 runtime in Colab manually, or use a smaller model. |
-| `this Colab MCP server exposes no code execution tool` | The browser bridge opened before the Colab tab connected. Sign in to Colab in the browser tab it opened (or open your own A100 notebook), keep it open, then run `freefall colab start --transport stdio` again. |
+| `has 15.0 GB of GPU memory, but Qwen3.5-35B-A3B with vLLM needs at least 30 GB` | You forced `--backend vllm` on a small GPU. Use the default `--backend auto` (or `--backend llamacpp`), which runs on T4 and L4. |
+| `Not enough memory for Qwen3.5-35B-A3B` | The GPU plus free RAM cannot hold even the smallest quant. Choose a High-RAM runtime or a bigger GPU. |
+| llama.cpp build fails (`cmake ... failed`) | Read `/content/freefall-llama-build.log`. Pin a known-good version with `--llamacpp-ref b<NNNN>`, or pass your own binary with `--llama-server`. |
+| Slow steps on a T4 | Expected: part of the experts run on Colab's CPU. Use High-RAM (allows a less-offloaded setup), an L4, or an A100 for the fastest loop. The READY line (and `--status` in Colab) shows the quant and `n_cpu_moe` chosen. |
+| `no eligible Colab GPU for Qwen3.5-35B-A3B was found` | Your account has no GPU runtime available right now (quota or capacity). Try again later, or open a GPU notebook yourself and use `--transport stdio`. |
+| `this Colab MCP server exposes no code execution tool` | The browser bridge opened before the Colab tab connected. Sign in to Colab in the browser tab it opened (or open your own GPU notebook), keep it open, then run `freefall colab start --transport stdio` again. |
 | `Could not download cloudflared` | Download it manually into `/content/cloudflared`, or use `--tunnel-url` with your own HTTPS tunnel. |
 | `cloudflared did not print a trycloudflare.com URL` | Check `/content/freefall-cloudflared.log`; retry or pass `--tunnel-url`. |
 | `Qwen did not become ready within 1500 s` | The first run downloads about 24 GB of checkpoint files. Check `/content/freefall-qwen35-run.log` in Colab, then `freefall colab status` shortly after. |
 | `endpoint ... rejected the API key (HTTP 401)` | Re-run `freefall colab connect` with the current key from a fresh `--status` line, or restart the tunnel. |
 | `serves ..., not 'qwen3.5-35b-a3b'` | Pass `--model` with the id that `freefall colab status` lists. |
-| `freefall colab start` waits on the browser bridge | The bridge opens a Colab scratch tab and waits up to 60 s for the browser connection. Sign in to Colab first, keep the tab open, and switch that tab to an A100 runtime (`Runtime > Change runtime type`). If it times out, retry; a new bridge opens a fresh tab with a fresh token. `uv` must be installed. |
-| `has 0.0 GB of GPU memory` or T4/L4 error inside the browser tab | The scratch tab opened by the bridge uses a small default runtime. Switch it to A100 40 GB/80 GB, or use the hosted MCP endpoint (`FREEFALL_COLAB_ACCESS_TOKEN`) which creates an A100 runtime for you. |
+| `freefall colab start` waits on the browser bridge | The bridge opens a Colab scratch tab and waits up to 60 s for the browser connection. Sign in to Colab first, keep the tab open, and switch that tab to a GPU runtime (`Runtime > Change runtime type`). If it times out, retry; a new bridge opens a fresh tab with a fresh token. `uv` must be installed. |
+| `has 0.0 GB of GPU memory` or `No NVIDIA GPU found` inside the browser tab | The scratch tab opened by the bridge uses a CPU runtime. Switch it to a GPU (T4, L4 or A100), or use the hosted MCP endpoint (`FREEFALL_COLAB_ACCESS_TOKEN`) which creates a GPU runtime for you. |
 | `add_code_cell did not return a cell id` | Update the browser bridge (`uvx --refresh --from git+https://github.com/googlecolab/colab-mcp colab-mcp`); older bridge builds use different tool names. |
 | First planner turn is slow | Model cold start and the first image prefill take seconds; later turns are faster. `freefall bench` logs each clock under `runs/`. |
 

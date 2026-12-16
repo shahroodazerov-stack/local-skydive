@@ -132,7 +132,7 @@ def test_cmd_notebook_success_and_error(monkeypatch, capsys, tmp_path):
     target = tmp_path / "custom.ipynb"
     assert colab_cli._cmd_notebook(SimpleNamespace(out=str(target))) == 0
     out = capsys.readouterr().out
-    assert seen == [target] and f"Wrote {target}" in out and "A100 40 GB" in out
+    assert seen == [target] and f"Wrote {target}" in out and "A100" in out and "T4" in out
 
     monkeypatch.setattr(colab_cli, "write_notebook", lambda path: (_ for _ in ()).throw(OSError("disk full")))
     assert colab_cli._cmd_notebook(SimpleNamespace(out=str(target))) == 1

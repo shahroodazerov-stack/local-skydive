@@ -173,9 +173,26 @@ def test_no_brain_code_runs_an_installer():
     hits = [
         f"{p.relative_to(src)}: {u}"
         for p in sorted(src.rglob("*.py"))
+        if p.relative_to(src).as_posix() not in COLAB_SIDE
         for u in installer_uses(p.read_text(encoding="utf-8"))
     ]
     assert hits == []
+
+
+# Runs inside the user's Google Colab runtime (it installs vLLM or cmake
+# there), never in the brain: the brain only reads it as text to upload.
+COLAB_SIDE = {"freefall/colab/qwen35_bootstrap.py"}
+
+
+def test_colab_side_script_is_never_imported_by_the_brain():
+    src = Path(__file__).parents[1] / "src"
+    for p in sorted(src.rglob("*.py")):
+        if p.relative_to(src).as_posix() in COLAB_SIDE:
+            continue
+        for node in ast.walk(ast.parse(p.read_text(encoding="utf-8"))):
+            if isinstance(node, ast.Import | ast.ImportFrom):
+                names = [a.name for a in node.names] + [getattr(node, "module", None) or ""]
+                assert not any("qwen35_bootstrap" in n for n in names), p
 
 
 def test_a_missing_extra_is_explained(files, no_extra, capsys):

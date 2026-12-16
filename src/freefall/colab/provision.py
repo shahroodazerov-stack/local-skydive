@@ -33,7 +33,7 @@ from .profile import ColabError, ColabProfile, DEFAULT_MODEL, load_profile, save
 
 MIN_POLL_INTERVAL_S = 0.0
 DEFAULT_POLL_INTERVAL_S = 8.0
-DEFAULT_PROVISION_TIMEOUT_S = 1500.0
+DEFAULT_PROVISION_TIMEOUT_S = 2700.0  # a first llama.cpp build + model download on a T4
 POLL_CODE = (
     "import pathlib\n"
     "p = pathlib.Path('/content/freefall-colab-state.json')\n"
@@ -239,12 +239,12 @@ def _spec_key(entry: Any) -> dict[str, Any] | None:
 
 
 def _runtime_spec_score(accelerator: str, shape: str = "") -> int:
-    """Score a GPU spec for the 35B Int4 vision model; 0 = not enough memory.
+    """Score a GPU spec for Qwen3.5-35B-A3B; 0 = not usable.
 
-    The checkpoint is ~22.8 GiB before the vision encoder, KV cache and CUDA
-    overhead. A Colab L4 only exposes ~22.5 GiB usable, so 24 GB cards are not
-    eligible: require 40 GB or more (A100 40/80, H100, H200, L40S). T4, V100
-    and K80 are far too small.
+    40 GB+ GPUs (A100 40/80, H100, H200, L40S) run the GPTQ-Int4 checkpoint in
+    vLLM and score highest. L4 (24 GB) and T4 (16 GB) run a GGUF quant in
+    llama.cpp with part of the MoE experts in CPU RAM: slower, but they work,
+    so they are kept as fallbacks. V100 and K80 are skipped.
     """
     acc = (accelerator or "").upper()
     shp = (shape or "").upper()
@@ -255,11 +255,15 @@ def _runtime_spec_score(accelerator: str, shape: str = "") -> int:
         return 90 if "HIGHMEM" in shp else 85
     if acc in ("L40S", "A100-80"):
         return 75
+    if acc == "L4":
+        return 30
+    if acc == "T4":
+        return 20
     return 0
 
 
 def choose_runtime_spec(specs: list[Any]) -> dict[str, Any] | None:
-    """Best eligible spec with at least 40 GB VRAM for Qwen3.5-35B-A3B vision."""
+    """Best eligible GPU spec: A100/H100 class first, then L4, then T4."""
     candidates: list[tuple[int, dict[str, Any]]] = []
     for entry in specs:
         if not isinstance(entry, dict) or entry.get("eligible") is False:
@@ -350,7 +354,8 @@ def _launch_code(bootstrap: str, *, port: int = 8000) -> str:
         "                return False\n"
         "            cmd = pathlib.Path(f'/proc/{pid}/cmdline').read_bytes().replace(b'\\0', b' ')\n"
         "            return word.encode() in cmd\n"
-        "        ok = live('vllm_pid', 'vllm') and (st.get('tunnel_pid') is None or live('tunnel_pid', 'cloudflared'))\n"
+        "        server = live('vllm_pid', 'vllm') or live('server_pid', 'llama-server')\n"
+        "        ok = server and (st.get('tunnel_pid') is None or live('tunnel_pid', 'cloudflared'))\n"
         "        if not ok:\n"
         "            state.unlink()\n"
         "    except Exception:\n"
@@ -793,10 +798,9 @@ async def aprovision_colab(
                     key = choose_runtime_spec(specs)
                     if key is None:
                         raise ColabError(
-                            "no eligible Colab GPU with at least 40 GB VRAM for Qwen3.5-35B-A3B was found. "
-                            "The GPTQ-Int4 checkpoint is about 22.8 GiB before the vision encoder and KV cache; "
-                            "T4 (16 GB) and L4 (24 GB, about 22.5 GiB usable) are too small. Choose A100 40 GB/80 GB "
-                            "or a smaller model."
+                            "no eligible Colab GPU for Qwen3.5-35B-A3B was found (A100/H100/L40S, L4 or T4). "
+                            "Your account may have no GPU quota right now; try again later or open a GPU "
+                            "notebook in Colab and use the browser bridge (--transport stdio)."
                         )
                     created = await client.call_tool(
                         "create_runtime",

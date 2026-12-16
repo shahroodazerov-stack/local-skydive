@@ -379,17 +379,18 @@ def test_provision_refuses_when_no_big_gpu_and_reports_exec_errors(tmp_path):
                 "runtimeSpecs": [
                     {
                         "eligible": True,
-                        "key": {"variant": "VARIANT_GPU", "accelerator": "T4", "shape": "SHAPE_STANDARD"},
+                        "key": {"variant": "VARIANT_GPU", "accelerator": "V100", "shape": "SHAPE_STANDARD"},
                     }
                 ]
             },
         ]
     )
-    with pytest.raises(ColabError, match="at least 40 GB"):
+    with pytest.raises(ColabError, match="no eligible Colab GPU"):
         provision_colab(mcp_client=fake, profile_path=tmp_path / "p.json", timeout_s=1)
     assert "create_runtime" not in [n for n, _ in fake.calls]
+    # L4 and T4 now run through llama.cpp: they are fallbacks, not refused.
     l4_only = [{"eligible": True, "key": {"variant": "VARIANT_GPU", "accelerator": "L4", "shape": "SHAPE_STANDARD"}}]
-    assert choose_runtime_spec(l4_only) is None
+    assert choose_runtime_spec(l4_only)["accelerator"] == "L4"
 
     fake2 = FakeMCP(
         replies=[
@@ -417,10 +418,10 @@ def test_provision_times_out_with_helpful_message(tmp_path):
         provision_colab(mcp_client=fake, profile_path=tmp_path / "p.json", poll_interval_s=0, timeout_s=0)
 
 
-def test_choose_runtime_spec_prefers_big_gpus_and_skips_l4():
+def test_choose_runtime_spec_prefers_big_gpus_then_l4_then_t4():
     chosen = choose_runtime_spec(SPECS["runtimeSpecs"])
     assert chosen["accelerator"] == "A100" and chosen["shape"] == "SHAPE_HIGHMEM"
-    assert choose_runtime_spec(SPECS["runtimeSpecs"][:2]) is None  # T4 and L4 only
+    assert choose_runtime_spec(SPECS["runtimeSpecs"][:2])["accelerator"] == "L4"  # T4 and L4 only
     assert (
         choose_runtime_spec(
             [{"eligible": True, "key": {"variant": "VARIANT_CPU", "accelerator": "NONE", "shape": "SHAPE_STANDARD"}}]
@@ -437,7 +438,8 @@ def test_choose_runtime_spec_prefers_big_gpus_and_skips_l4():
         == "a100"
     )
     assert choose_runtime([{"name": "runtimes/unknown"}]) == "unknown"
-    assert choose_runtime([{"name": "runtimes/t4", "runtimeSpec": {"accelerator": "T4"}}]) == ""
+    assert choose_runtime([{"name": "runtimes/t4", "runtimeSpec": {"accelerator": "T4"}}]) == "t4"
+    assert choose_runtime([{"name": "runtimes/v100", "runtimeSpec": {"accelerator": "V100"}}]) == ""
 
 
 def test_provision_connects_with_configured_transport(monkeypatch, tmp_path):

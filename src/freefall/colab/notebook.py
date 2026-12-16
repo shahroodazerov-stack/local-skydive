@@ -26,20 +26,21 @@ def _cell(kind: str, source: str) -> dict[str, Any]:
 
 
 def build_notebook(bootstrap: str | None = None) -> dict[str, Any]:
-    """Return an nbformat 4 notebook dict that installs vLLM and runs the bootstrap."""
+    """Return an nbformat 4 notebook dict that runs the bootstrap (vLLM or llama.cpp)."""
     script = bootstrap if bootstrap is not None else bootstrap_source()
     cells = [
         _cell(
             "markdown",
             "# Run Qwen3.5-35B-A3B for Freefall in Google Colab\n"
             "\n"
-            "This notebook serves **Qwen3.5-35B-A3B** (multimodal MoE, 35B total / 3B active) with vLLM\n"
-            "and opens a Cloudflare quick tunnel so your Mac can use it from Freefall.\n"
+            "This notebook serves **Qwen3.5-35B-A3B** (multimodal MoE, 35B total / 3B active) and opens a\n"
+            "Cloudflare quick tunnel so your Mac can use it from Freefall.\n"
             "\n"
-            "**GPU:** choose **Runtime > Change runtime type > A100 GPU (40 GB or 80 GB)**.\n"
-            "The GPTQ-Int4 checkpoint is about 22.8 GiB before the vision encoder, KV cache and CUDA overhead.\n"
-            "A free T4 (16 GB) cannot hold it, and a 24 GB L4 reports only about 22.5 GiB usable, so it is too\n"
-            "small as well. The script stops with a clear message instead of running out of memory.\n"
+            "**GPU:** any Colab GPU with 15 GB or more works. **Runtime > Change runtime type**:\n"
+            "- **A100 40/80 GB** (fastest): served by vLLM with the GPTQ-Int4 checkpoint.\n"
+            "- **L4 24 GB** or free **T4 16 GB**: served by llama.cpp with a GGUF quant; the MoE expert weights of\n"
+            "  the first layers stay in CPU RAM. Pick **High-RAM** if offered. The first run compiles llama.cpp\n"
+            "  for your GPU (5-12 minutes); mount Google Drive in cell 1 to cache it for the next runtime.\n"
             "\n"
             "**Security:** the endpoint is protected by a random API key printed only in the last cell.\n"
             "Keep it private. Stop the runtime when you are done (Runtime > Disconnect and delete runtime)\n"
@@ -51,10 +52,19 @@ def build_notebook(bootstrap: str | None = None) -> dict[str, Any]:
             "2. Or let Google Colab MCP do everything: `freefall colab start` (hosted endpoint with\n"
             "   `FREEFALL_COLAB_ACCESS_TOKEN`, or the local `googlecolab/colab-mcp` browser bridge).\n",
         ),
-        _cell("markdown", "## 1. Install vLLM (about 1-2 minutes)\n"),
+        _cell(
+            "markdown",
+            "## 1. Check the GPU (and optionally mount Drive)\n"
+            "Mounting Google Drive lets the llama.cpp build be cached for the next runtime. It is optional.\n",
+        ),
         _cell(
             "code",
-            '%pip install -q "vllm>=0.17.0"\n!nvidia-smi --query-gpu=name,memory.total --format=csv,noheader\n',
+            "!nvidia-smi --query-gpu=name,memory.total --format=csv,noheader\n"
+            "MOUNT_DRIVE = False  # set to True to cache the llama.cpp build in Drive\n"
+            "if MOUNT_DRIVE:\n"
+            "    from google.colab import drive\n"
+            "\n"
+            '    drive.mount("/content/drive")\n',
         ),
         _cell(
             "markdown",
@@ -64,7 +74,8 @@ def build_notebook(bootstrap: str | None = None) -> dict[str, Any]:
         _cell(
             "markdown",
             "## 3. Start Qwen and the tunnel\n"
-            "The first run downloads the GPTQ-Int4 checkpoint (about 24 GB on disk) and can take 10-20 minutes.\n"
+            "The first run installs vLLM or builds llama.cpp, downloads the model (about 17-24 GB) and can take\n"
+            "10-25 minutes. Add `--backend llamacpp` or `--quant Q4_K_M` to choose yourself.\n"
             "Keep this tab open. The last line begins with `FREEFALL_COLAB_READY` and holds the JSON connection info.\n",
         ),
         _cell(
@@ -75,7 +86,7 @@ def build_notebook(bootstrap: str | None = None) -> dict[str, Any]:
             "markdown",
             "## 4. Check or stop later\n"
             "- Status (prints the READY line again): `!python /content/qwen35_bootstrap.py --status`\n"
-            "- Stop vLLM and the tunnel: `!python /content/qwen35_bootstrap.py --stop`\n"
+            "- Stop the model server and the tunnel: `!python /content/qwen35_bootstrap.py --stop`\n"
             "- Freefall doctor: `freefall doctor` or `freefall colab status` on your Mac.\n",
         ),
     ]

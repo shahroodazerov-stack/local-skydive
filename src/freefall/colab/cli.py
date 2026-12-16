@@ -66,7 +66,7 @@ def _cmd_notebook(args: argparse.Namespace) -> int:
         print(f"error: could not write the notebook ({type(exc).__name__})")
         return 1
     print(f"Wrote {written}")
-    print("Open it in Google Colab, pick an A100 40 GB or 80 GB GPU, and run all cells.")
+    print("Open it in Google Colab, pick a GPU (A100 fastest; T4 and L4 work through llama.cpp), and run all cells.")
     return 0
 
 

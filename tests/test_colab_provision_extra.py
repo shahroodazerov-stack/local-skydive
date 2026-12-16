@@ -110,7 +110,9 @@ def test_runtime_scoring_and_selection():
     assert prov._runtime_spec_score("h200", "shape_highmem") == 90
     assert prov._runtime_spec_score("L40S") == 75
     assert prov._runtime_spec_score("A100-80") == 75
-    assert prov._runtime_spec_score("T4") == 0
+    assert prov._runtime_spec_score("L4") == 30
+    assert prov._runtime_spec_score("T4") == 20
+    assert prov._runtime_spec_score("V100") == 0
 
     # Ineligible, CPU, and missing-key specs are skipped; highest GPU wins.
     chosen = prov.choose_runtime_spec(
