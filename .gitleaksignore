@@ -1,0 +1,2 @@
+# A made-up key in an opt-in test (commit d5d3200), not a secret; the test now generates its key at runtime.
+d5d32004c5dc8d26b1c9c4e1f643729c121903ef:tests/test_colab_llamacpp_live.py:generic-api-key:40

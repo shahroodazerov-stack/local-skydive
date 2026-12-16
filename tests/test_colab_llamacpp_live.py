@@ -17,6 +17,7 @@ import argparse
 import asyncio
 import json
 import os
+import secrets
 import signal
 import socket
 import urllib.error
@@ -37,7 +38,7 @@ pytestmark = pytest.mark.skipif(
     reason="set FREEFALL_TEST_LLAMA_SERVER and FREEFALL_TEST_GGUF to run llama.cpp for real",
 )
 
-KEY = "live-test-key-7f3a"
+KEY = secrets.token_hex(12)  # made per run: nothing secret is committed
 NAME = "qwen3.5-35b-a3b"
 
 
