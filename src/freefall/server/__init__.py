@@ -186,4 +186,26 @@ async def serve(host, port, cfg):
         else:
             control = await asyncio.start_unix_server(hub.control, path)
         async with control:
-            await asyncio.Future()
+            link = None
+            if getattr(cfg, "gemini_link", False):
+                from ..gemini_link import start_in_brain
+
+                link = start_in_brain(hub_caller(hub), cfg)
+            try:
+                await asyncio.Future()
+            finally:
+                if link is not None:
+                    link.cancel()
+
+
+def hub_caller(hub):
+    """Call the one connected app session in-process (what the control socket does)."""
+
+    async def call(op, **args):
+        if not hub.sessions:
+            raise ValueError("the Freefall app is not connected to this brain")
+        if len(hub.sessions) > 1:
+            raise ValueError("connect only one app for Gemini Link")
+        return await next(iter(hub.sessions)).call(op=op, **args)
+
+    return call

@@ -265,6 +265,12 @@ class Config:
     # is off by default so the first command line arrives fast. True keeps the
     # model's thinking mode on (slower, sometimes better on hard tasks).
     colab_think: bool = False
+    # Gemini Link (src/freefall/gemini_link.py): the brain reads the Gemini
+    # desktop app's conversation and starts tasks from "Freefall, <task>"
+    # lines or Gemini's "FREEFALL: <task>" replies. macOS only; off by default.
+    gemini_link: bool = False
+    gemini_link_source: str = "auto"  # auto | ax | ocr
+    gemini_link_wake: str = ""  # comma-separated wake words; "" = freefall, free fall, skydive, sky dive
 
     # storage
     runs_dir: str = "runs"

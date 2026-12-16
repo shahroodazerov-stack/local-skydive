@@ -613,6 +613,60 @@ class GeminiLink:
             await self.sleep(max(self.poll_s, self.stats.last_read_s * 0.5))
 
 
+def wake_words(raw: str | None) -> list[str]:
+    words = [w.strip() for w in (raw or "").split(",") if w.strip()]
+    return words or list(DEFAULT_WAKE_WORDS)
+
+
+async def run_in_brain(
+    call: Callable[..., Awaitable[Any]],
+    cfg: Any,
+    *,
+    reader: ConversationReader | None = None,
+    say: Callable[[str], None] = lambda message: print(message, flush=True),
+    retry_s: float = 5.0,
+    sleep: Callable[[float], Awaitable[Any]] = asyncio.sleep,
+    clock: Callable[[], float] = time.monotonic,
+) -> None:
+    """The brain's Gemini Link: wait until Gemini can be read, then watch it.
+
+    Never raises into the brain: a missing permission or a closed Gemini app
+    is reported once and retried, so opening Gemini later just works.
+    """
+    try:
+        parser = TriggerParser(wake_words(getattr(cfg, "gemini_link_wake", "")))
+        reader = reader or make_reader(getattr(cfg, "gemini_link_source", "auto") or "auto")
+    except ValueError as exc:
+        say(f"note: Gemini Link is off: {exc}")
+        return
+
+    async def submit(task: str) -> Any:
+        return await call("run_task", text=task)
+
+    async def stop() -> Any:
+        return await call("stop")
+
+    last_reason = None
+    while True:
+        reason = await asyncio.to_thread(reader.available)
+        if reason is None:
+            break
+        if reason != last_reason:
+            say(f"note: Gemini Link is waiting: {reason}")
+            last_reason = reason
+        await sleep(retry_s)
+    say(f"Gemini Link: watching the Gemini app (via {reader.name})")
+    link = GeminiLink(reader, submit, stop, parser=parser, say=say, sleep=sleep, clock=clock)
+    await link.run()
+
+
+def start_in_brain(call: Callable[..., Awaitable[Any]], cfg: Any) -> "asyncio.Task[None] | None":
+    if sys.platform != "darwin":
+        print("note: Gemini Link reads the Gemini desktop app and runs on macOS only", flush=True)
+        return None
+    return asyncio.create_task(run_in_brain(call, cfg), name="gemini-link")
+
+
 # --------------------------------------------------------------------------
 # CLI
 
@@ -633,7 +687,7 @@ def cmd_gemini_link(args: Any) -> int:
         return cmd_prime(args)
     if getattr(args, "link_cmd", None) == "check":
         return cmd_check(args)
-    wake = [w.strip() for w in (args.wake or ",".join(DEFAULT_WAKE_WORDS)).split(",") if w.strip()]
+    wake = wake_words(args.wake)
     try:
         parser = TriggerParser(wake)
         reader = make_reader(args.source)

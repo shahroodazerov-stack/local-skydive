@@ -265,3 +265,82 @@ def test_cli_refuses_when_gemini_cannot_be_read(capsys, monkeypatch):
     monkeypatch.setattr(gl, "make_reader", lambda source: Never([]))
     assert main(["gemini-link"]) == 1
     assert "not running" in capsys.readouterr().err
+
+
+def test_run_in_brain_waits_for_gemini_then_submits():
+    import types
+
+    class Later(FakeReader):
+        def __init__(self):
+            super().__init__([[], ["Freefall, open Safari"]] + [["Freefall, open Safari"]] * 5)
+            self.checks = 0
+
+        def available(self):
+            self.checks += 1
+            return None if self.checks > 2 else "the Gemini app is not running"
+
+    calls, said = [], []
+
+    async def call(op, **args):
+        calls.append((op, args))
+        return {"task_id": 1}
+
+    sleeps = {"n": 0}
+    clock = Clock()
+
+    async def sleep(seconds):
+        sleeps["n"] += 1
+        clock.t += seconds
+        if sleeps["n"] > 12:
+            raise asyncio.CancelledError
+
+    cfg = types.SimpleNamespace(gemini_link_wake="", gemini_link_source="auto")
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(gl.run_in_brain(call, cfg, reader=Later(), say=said.append, sleep=sleep, clock=clock))
+    assert calls == [("run_task", {"text": "open Safari"})]
+    assert sum("waiting" in s for s in said) == 1  # the same reason is reported once
+    assert any("watching the Gemini app" in s for s in said)
+
+
+def test_run_in_brain_reports_bad_wake_words():
+    import types
+
+    said = []
+
+    async def call(op, **args):
+        raise AssertionError("never called")
+
+    cfg = types.SimpleNamespace(gemini_link_wake=" , ", gemini_link_source="nope")
+    asyncio.run(gl.run_in_brain(call, cfg, say=said.append))
+    assert said and "Gemini Link is off" in said[0]
+
+
+def test_hub_caller_needs_exactly_one_app():
+    import types
+
+    from freefall.server import hub_caller
+
+    hub = types.SimpleNamespace(sessions=set())
+    call = hub_caller(hub)
+    with pytest.raises(ValueError, match="not connected"):
+        asyncio.run(call("run_task", text="x"))
+
+    class S:
+        async def call(self, op, **args):
+            return {"op": op, **args}
+
+    hub.sessions = {S()}
+    assert asyncio.run(call("run_task", text="x")) == {"op": "run_task", "text": "x"}
+    hub.sessions = {S(), S()}
+    with pytest.raises(ValueError, match="only one app"):
+        asyncio.run(call("stop"))
+
+
+def test_config_reads_gemini_link_from_env(monkeypatch):
+    from freefall.config import load_config
+
+    monkeypatch.setenv("FREEFALL_GEMINI_LINK", "1")
+    monkeypatch.setenv("FREEFALL_GEMINI_LINK_WAKE", "jarvis")
+    cfg = load_config()
+    assert cfg.gemini_link is True and cfg.gemini_link_wake == "jarvis"
+    assert gl.wake_words(cfg.gemini_link_wake) == ["jarvis"]

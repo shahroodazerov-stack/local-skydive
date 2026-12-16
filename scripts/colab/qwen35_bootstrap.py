@@ -622,7 +622,7 @@ def ensure_llama_server(arch: str, ref: str = "", jobs: int = 0) -> str:
             "-DGGML_CUDA=ON",
             f"-DCMAKE_CUDA_ARCHITECTURES={arch}",
             "-DBUILD_SHARED_LIBS=OFF",
-            "-DLLAMA_CURL=OFF",
+            "-DLLAMA_OPENSSL=OFF",
             "-DLLAMA_BUILD_TESTS=OFF",
             "-DLLAMA_BUILD_EXAMPLES=OFF",
         ],
