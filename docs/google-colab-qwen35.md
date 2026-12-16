@@ -39,6 +39,12 @@ What was checked against real files and models (Linux, CPU only; no Colab GPU):
 - **A real vision model** (SmolVLM) reads the screenshots Freefall sends (`tests/test_colab_llamacpp_vision_live.py`).
 - **A real Qwen3.5 model** (4B, same family, chat template and vision encoder) drives Freefall's planning loop, and its click lands on the right Dock icon (`tests/test_colab_qwen35_live.py`). This check found that Qwen3.5 points on a 0-1000 grid, not in pixels. Freefall now reads Qwen3.5 coordinates that way; before, clicks went to the wrong place.
 - **Whole tasks through the full stack:** `scripts/bench_speed.py --planner colab` sends a spoken request through the brain's websocket, session, planner and safety gate to a simulated app. With real Qwen3.5-4B on a laptop CPU it passed 3 of 4 scenarios: clicking the Search button, typing a query and pressing Search, and reading the result label back. It missed "Open the find bar" (it typed "Find bar" instead of pressing cmd+f), which is the small model's mistake; 35B-A3B is far stronger. Each step took 15-30 s on the CPU. On a Colab GPU, prompt processing is tens of times faster.
+- **The real Qwen3.5-35B-A3B** (Docker Hub `ai/qwen3.5:35b-a3b-q4_K_M`, checksum verified; run CPU-only and memory-mapped, with `--no-repack` to fit 15 GB of RAM) passed all five bench scenarios through the full stack: click, search (3 of 3 runs), open the find bar, read the label back, and scroll. Its first runs exposed three Freefall problems, now fixed:
+  - it writes `click #2 left x1`, which Freefall used to reject;
+  - it typed before focusing the field (the prompt now says to click the field first);
+  - it once copied the `#N` placeholder literally (the prompt now gives a concrete example).
+
+  On this CPU a step took 45-100 s, nearly all of it prompt processing for the screenshot and the planner prompt. A repeated identical step took 3 s thanks to llama.cpp's prompt cache. A Colab GPU does the same prompt processing tens of times faster.
 
 Bootstrap flags for this route: `--backend llamacpp`, `--quant`, `--n-cpu-moe N`, `--gguf-repo`, `--gpu-overhead-gb` (default 3.2), `--llama-server /path` (skip the build), `--llamacpp-ref <tag>` (pin a llama.cpp version) and `--no-vision`.
 
