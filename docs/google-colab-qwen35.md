@@ -147,6 +147,8 @@ Each planning step sends one screenshot and waits for Qwen's first command line.
 - **A stable tunnel.** A Cloudflare quick tunnel adds tens of milliseconds; your own named tunnel or Tailscale (`--tunnel-url`) is similar and keeps the URL across restarts.
 - **Measure it.** `freefall bench` logs each clock (capture, request, first token, first action) under `runs/`.
 
+Freefall itself is not the slow part. Against a real llama-server (`scripts/dev/provider_overhead.py`), the Colab provider reaches the first token about 1.5-2 ms later than a bare HTTP request to the same server. Per-step time is the GPU's prompt processing for the screenshot plus the tunnel's round trip.
+
 ## Security and privacy
 
 - The vLLM endpoint uses a random 192-bit API key (`--api-key`), and Freefall sends it as `Authorization: Bearer`. The key is saved only in the private Colab profile (`0600`) and the runtime state file (`/content/freefall-colab-state.json`, `0600`). It is redacted from `repr()`, CLI output, status JSON and errors.
