@@ -49,6 +49,7 @@ Rules that keep it predictable:
 - **Each line runs once.** A message that scrolls away and back is not run again. Saying the same command again ("Freefall, scroll down" twice) runs it again.
 - **One task at a time.** A task that arrives while another runs is queued (up to 8) and starts when the first finishes.
 - **The prompt box is ignored.** Text you are still typing in Gemini's input field never runs.
+- **Your app comes back to the front.** Gemini Link remembers the app you were working in before you switched to Gemini and brings it back to the front just before the task starts, so the planner sees your work, not the Gemini window. Gemini is not hidden or closed, so a voice session keeps going. Turn this off with `--no-refocus` or `gemini_link_refocus = false`.
 
 ## Voice mode
 
@@ -68,6 +69,7 @@ Gemini Link works from the text Gemini shows. In typed chat and in voice convers
 | `gemini_link` | (brain) | `false` | The brain started by the app or `freefall serve` runs the link |
 | `gemini_link_source` | `--source` | `auto` | `auto`, `ax` or `ocr` |
 | `gemini_link_wake` | `--wake` | `freefall, free fall, skydive, sky dive` | comma-separated wake words |
+| `gemini_link_refocus` | `--no-refocus` | `true` | bring back the app you were using before each task |
 | | `--settle` | `0.8` | seconds a line must hold still |
 | | `--poll` | `0.35` | seconds between reads (slower automatically for huge chats) |
 | | `--mode`, `--provider`, `--decider` | the session's | per-task overrides for the CLI link |

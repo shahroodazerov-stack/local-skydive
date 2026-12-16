@@ -344,3 +344,43 @@ def test_config_reads_gemini_link_from_env(monkeypatch):
     cfg = load_config()
     assert cfg.gemini_link is True and cfg.gemini_link_wake == "jarvis"
     assert gl.wake_words(cfg.gemini_link_wake) == ["jarvis"]
+
+
+def test_link_refocuses_your_app_before_each_task():
+    clock = Clock()
+    reader = FakeReader([[], ["Freefall, scroll down"]])
+    events = []
+
+    class Front:
+        def remember(self):
+            events.append("remember")
+
+        def refocus(self):
+            events.append("refocus")
+            return "Safari"
+
+    async def submit(task):
+        events.append(("submit", task))
+        return {"task_id": 3}
+
+    async def stop():
+        pass
+
+    slept = []
+
+    async def sleep(s):
+        slept.append(s)
+
+    said = []
+    link = GeminiLink(reader, submit, stop, settle_s=0.0, clock=clock, say=said.append, front=Front(), sleep=sleep)
+    run_steps(link, clock, 2)
+    i = events.index("refocus")
+    assert events[i + 1] == ("submit", "scroll down") and "remember" in events[:i]
+    assert slept == [0.3] and any("back to Safari" in s for s in said)
+
+
+def test_front_tracker_is_inert_off_macos(monkeypatch):
+    monkeypatch.setattr(gl.sys, "platform", "linux")
+    tracker = gl.FrontAppTracker()
+    tracker.remember()
+    assert tracker.pid is None and tracker.refocus() is None

@@ -271,6 +271,7 @@ class Config:
     gemini_link: bool = False
     gemini_link_source: str = "auto"  # auto | ax | ocr
     gemini_link_wake: str = ""  # comma-separated wake words; "" = freefall, free fall, skydive, sky dive
+    gemini_link_refocus: bool = True  # bring back the app you were using before a Gemini task starts
 
     # storage
     runs_dir: str = "runs"

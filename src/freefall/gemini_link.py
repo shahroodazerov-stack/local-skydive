@@ -460,6 +460,57 @@ def group_ocr_rows(rows: Iterable[tuple[float, float, str]], tolerance: float = 
     return [" ".join(t for _, t in sorted(parts)) for _, parts in lines]
 
 
+class FrontAppTracker:
+    """Remember the app you were working in before you switched to Gemini.
+
+    When a task arrives from Gemini, Gemini's window is usually in front; the
+    planner should see your work instead. `refocus()` brings that app back to
+    the front without hiding or closing Gemini (a voice session keeps going).
+    """
+
+    # Apps that are never "your work": Gemini itself and Freefall.
+    SKIP_HINTS = ("gemini", "freefall")
+
+    def __init__(self) -> None:
+        self.pid: int | None = None
+        self.name = ""
+
+    def remember(self) -> None:
+        if sys.platform != "darwin":
+            return
+        try:
+            from AppKit import NSWorkspace  # type: ignore[import-not-found]
+
+            app = NSWorkspace.sharedWorkspace().frontmostApplication()
+            if app is None:
+                return
+            bundle = str(app.bundleIdentifier() or "").lower()
+            name = str(app.localizedName() or "")
+            if any(h in bundle or h in name.lower() for h in self.SKIP_HINTS):
+                return
+            self.pid, self.name = int(app.processIdentifier()), name
+        except Exception:
+            return
+
+    def refocus(self) -> str | None:
+        """Activate the remembered app; its name, or None when nothing changed."""
+        if sys.platform != "darwin" or self.pid is None:
+            return None
+        try:
+            from AppKit import NSRunningApplication, NSWorkspace  # type: ignore[import-not-found]
+
+            front = NSWorkspace.sharedWorkspace().frontmostApplication()
+            if front is not None and int(front.processIdentifier()) == self.pid:
+                return None
+            app = NSRunningApplication.runningApplicationWithProcessIdentifier_(self.pid)
+            if app is None or app.isTerminated():
+                return None
+            app.activateWithOptions_(1 << 1)  # NSApplicationActivateIgnoringOtherApps
+            return self.name or "previous app"
+        except Exception:
+            return None
+
+
 class AutoReader:
     """Accessibility first; OCR when AX exposes no conversation text."""
 
@@ -540,6 +591,8 @@ class GeminiLink:
         say: Callable[[str], None] = lambda message: print(message, flush=True),
         busy_retry_s: float = 0.6,
         max_queue: int = 8,
+        front: FrontAppTracker | None = None,
+        refocus_settle_s: float = 0.3,
     ):
         self.reader = reader
         self.submit = submit
@@ -555,10 +608,14 @@ class GeminiLink:
         self.queue: list[str] = []
         self.stats = LinkStats()
         self._next_submit = 0.0
+        self.front = front
+        self.refocus_settle_s = refocus_settle_s
 
     async def step(self) -> list[Trigger]:
         """One read + fire + submit round. Returns the triggers fired."""
         t0 = self.clock()
+        if self.front is not None:
+            await asyncio.to_thread(self.front.remember)
         try:
             lines = await asyncio.to_thread(self.reader.read)
         except Exception as exc:  # a flaky AX/OCR read must not end the link
@@ -590,6 +647,12 @@ class GeminiLink:
     async def _drain(self) -> None:
         while self.queue and self.clock() >= self._next_submit:
             task = self.queue[0]
+            if self.front is not None:
+                switched = await asyncio.to_thread(self.front.refocus)
+                if switched:
+                    self.say(f"Gemini Link: back to {switched}")
+                    # Let the switch land so the planner's first frame shows it.
+                    await self.sleep(self.refocus_settle_s)
             try:
                 result = await self.submit(task)
             except Exception as exc:
@@ -656,7 +719,8 @@ async def run_in_brain(
             last_reason = reason
         await sleep(retry_s)
     say(f"Gemini Link: watching the Gemini app (via {reader.name})")
-    link = GeminiLink(reader, submit, stop, parser=parser, say=say, sleep=sleep, clock=clock)
+    front = FrontAppTracker() if getattr(cfg, "gemini_link_refocus", True) else None
+    link = GeminiLink(reader, submit, stop, parser=parser, say=say, sleep=sleep, clock=clock, front=front)
     await link.run()
 
 
@@ -726,7 +790,8 @@ def cmd_gemini_link(args: Any) -> int:
 
         closer = bridge.close
 
-    link = GeminiLink(reader, submit, stop, parser=parser, settle_s=args.settle, poll_s=args.poll)
+    front = None if args.no_refocus or args.print_only else FrontAppTracker()
+    link = GeminiLink(reader, submit, stop, parser=parser, settle_s=args.settle, poll_s=args.poll, front=front)
     print(
         "Gemini Link is watching the Gemini app"
         f" (reading via {reader.name}; wake words: {', '.join(wake)}; Ctrl+C to quit).\n"
@@ -815,6 +880,11 @@ def add_parser(sub: Any) -> Any:
     p.add_argument("--settle", type=float, default=0.8, help="seconds a line must hold still before it runs")
     p.add_argument("--poll", type=float, default=0.35, help="seconds between reads")
     p.add_argument("--print-only", action="store_true", help="print tasks instead of running them")
+    p.add_argument(
+        "--no-refocus",
+        action="store_true",
+        help="leave Gemini in front when a task starts (default: bring back the app you were using)",
+    )
     lsub = p.add_subparsers(dest="link_cmd")
     lsub.add_parser("prime", help="copy the one-time instruction that teaches Gemini to hand tasks to Freefall")
     chk = lsub.add_parser("check", help="test reading the Gemini app (Accessibility and OCR)")
