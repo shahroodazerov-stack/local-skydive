@@ -20,6 +20,25 @@
 
 Freefall is a voice and screen agent for macOS that works with any model: OpenAI, Anthropic, Google Gemini, OpenRouter, Qwen3.5-35B-A3B in your own Google Colab runtime, or a model running on your own machine. It streams your screen and your voice, starts acting while you are still talking, and hands quick judgments to a fast decision model so the big model only plans.
 
+## Quick start: Qwen in your Colab + the Gemini desktop app
+
+The setup this fork is built around: **Qwen3.5-35B-A3B running in your own Google Colab** plans and sees the screen, and **the Gemini desktop app on your Mac**, signed in with your own Google account, is the voice you talk to. No Antigravity quota and no model API key.
+
+```bash
+# 1. Start Qwen in Colab. Any Colab GPU works: A100 (fastest, vLLM), L4 or the free T4 (llama.cpp).
+freefall colab start                 # through Google Colab MCP; or:
+freefall colab notebook --out Freefall_Qwen35_Colab.ipynb   # run it in Colab, then:
+freefall colab connect --url https://<printed>.trycloudflare.com/v1 --api-key <printed key>
+
+# 2. Make Qwen the planner and turn on Gemini Link (writes ~/.config/freefall/config.toml, then checks everything)
+freefall setup
+
+# 3. Teach Gemini once to hand Mac tasks to Freefall (copies one paragraph to the clipboard)
+freefall gemini-link prime
+```
+
+Restart the Freefall app. Now, in the Gemini app (Option+Space or Option+Shift+Space), say or type **"Freefall, open Safari and search for the weather"**, or just ask Gemini to do something on your Mac: Gemini answers `FREEFALL: <task>`, Freefall picks it up within about a second and Qwen does the clicking, under the same safety gate, modes and Esc-twice stop. "Freefall, stop" stops it. Without the app, run `freefall gemini-link --provider colab:qwen3.5-35b-a3b` next to `freefall serve`. Details: [Gemini Link](docs/gemini-link.md) and [Qwen in Colab](docs/google-colab-qwen35.md).
+
 ## Install
 
 macOS 14 or later. Windows and Linux are in preview: a Windows MSI (not signed yet) and a Linux AppImage are on the [releases page](https://github.com/walidboulanouar/freefall/releases).
@@ -79,7 +98,7 @@ From the repo root in a fresh virtual environment:
 ```bash
 python3 -m venv .venv && source .venv/bin/activate
 pip install -e ".[dev]"
-freefall --help                                           # lists colab, gemini-bridge and gemini-app
+freefall --help                                           # lists colab, setup, gemini-link, gemini-bridge and gemini-app
 freefall colab doctor                                     # Colab profile and endpoint check; exits 0 when none is saved
 freefall gemini-app status                                # Mac app, tunnel tools and account route; no network
 python scripts/bench_speed.py --runs 1 --scenario answer  # offline fake-model session; ends state=done
@@ -348,12 +367,12 @@ Run `freefall serve` with the app connected and the MCP server drives the app th
 
 ## Qwen3.5-35B-A3B in your Google Colab
 
-Freefall can use **Qwen3.5-35B-A3B** (vision and tool calling, 35B total / 3B active) running in your own Google Colab runtime as the planner. Qwen is served by vLLM behind an HTTPS tunnel protected by a random API key. Freefall sends screen frames to your Colab runtime, and your Mac still runs the same safety gate, modes and Esc-twice stop.
+Freefall can use **Qwen3.5-35B-A3B** (vision and tool calling, 35B total / 3B active) running in your own Google Colab runtime as the planner. Qwen is served by vLLM (A100-class GPUs) or llama.cpp (T4, L4) behind an HTTPS tunnel protected by a random API key. Freefall sends screen frames to your Colab runtime, and your Mac still runs the same safety gate, modes and Esc-twice stop.
 
 Three ways to connect:
 
 1. **Google Colab MCP, hosted endpoint.** Get an OAuth access token with the `colaboratory` scope and a Google Cloud quota project, set `FREEFALL_COLAB_ACCESS_TOKEN`, then run `freefall colab start`. Freefall calls the Colab MCP tools (`list_runtimes`, `create_runtime`, `create_session`, `execute_code`) to pick an eligible GPU, start the model, wait for it and save the connection.
-2. **Google Colab MCP, local browser bridge.** Install [`uv`](https://docs.astral.sh/uv/) and stay signed in to Colab. `freefall colab start --transport stdio` runs `googlecolab/colab-mcp`, which connects to a Colab tab in your browser, then starts the model there. The browser bridge needs an open A100 tab and has a short connect window; the hosted MCP endpoint or the notebook is more automatic.
+2. **Google Colab MCP, local browser bridge.** Install [`uv`](https://docs.astral.sh/uv/) and stay signed in to Colab. `freefall colab start --transport stdio` runs `googlecolab/colab-mcp`, which connects to a Colab tab in your browser, then starts the model there. The browser bridge needs an open GPU tab and has a short connect window; the hosted MCP endpoint or the notebook is more automatic.
 3. **Notebook or your own endpoint.** Run `freefall colab notebook --out Freefall_Qwen35_Colab.ipynb`, open it in Colab with an eligible GPU, and run all cells. Copy the printed URL and API key into `freefall colab connect --url <https-url> --api-key <key>`.
 
 Then use it:
@@ -369,7 +388,15 @@ freefall colab doctor          # profile fields (never the key) and endpoint che
 
 `colab:` and the aliases `qwen-colab:`, `google-colab:` and `colab-qwen:` use the saved profile model, or `qwen3.5-35b-a3b` by default. `FREEFALL_COLAB_BASE_URL`, `FREEFALL_COLAB_API_KEY` and `COLAB_API_KEY` override the saved profile. Thinking is off by default for fast command lines (`colab_think = true` or `FREEFALL_COLAB_THINK=1` turns it on); a server that rejects the optional Qwen sampling fields gets one automatic retry with a plain payload.
 
-**Hardware limit.** The official GPTQ-Int4 checkpoint is about 22.8 GiB before the vision encoder, KV cache and CUDA overhead. A free T4 (16 GB) and a Colab L4 (about 22.5 GiB usable) cannot hold it; the bootstrap refuses them with a clear message. Use **A100 40 GB or 80 GB** (Colab Pro), or H100/H200/L40S when offered. The bootstrap picks a 16k context on 40 GB and 32k on larger GPUs.
+**Which GPU.** The bootstrap picks the server from the GPU (`--backend auto`):
+
+| Colab GPU | Server | Notes |
+|---|---|---|
+| A100 40/80 GB, H100, L40S | vLLM, official GPTQ-Int4 checkpoint | Fastest. Installed on first use. 16k context on 40 GB, 32k on larger GPUs. |
+| L4 24 GB | llama.cpp, Unsloth GGUF | A Q4 quant fits (almost) entirely on the GPU. |
+| T4 16 GB (free) | llama.cpp, Unsloth GGUF | The MoE experts of the first layers stay in CPU RAM (`--n-cpu-moe`, computed from the GGUF headers, raised automatically on out-of-memory). Works, slower per step. High-RAM allows a Q4; the free tier gets a Q3. |
+
+The first llama.cpp run compiles `llama-server` for your GPU (5-12 minutes) and caches it in Google Drive when Drive is mounted. Not yet tried on a real Colab GPU by this fork's author: if a step fails, the bootstrap prints the log tail, and `--backend`, `--quant`, `--n-cpu-moe` and `--llama-server` let you steer it.
 
 The random tunnel key is saved in `~/.freefall/colab.json` (folder `0700`, file `0600`) and is never printed. Read the full guide: [docs/google-colab-qwen35.md](docs/google-colab-qwen35.md).
 
@@ -394,7 +421,9 @@ Keep the terminal open. Copy the printed `MCP Server URL` (it ends in `/mcp`) an
 
 This uses the connected-app quota of your **Gemini account**, not Antigravity. Gemini's own safety layer also sees explicit annotations on the 9 Freefall tools. Requirements: personal Google Account, 18+, United States, English, Gemini Apps History on. Add custom apps on the web; the phone Gemini app cannot add them.
 
-**Gemini Mac desktop app.** The desktop app has its own built-in Computer Use feature with separate plan and region rules. Google does not document adding custom MCP apps inside the Mac desktop app. Register Freefall on the web; connected apps belong to the Google Account and appear on surfaces where Google lists them. If the desktop app does not show Freefall yet, use gemini.google.com or the desktop app's own Computer Use. Read [docs/gemini-desktop-app.md](docs/gemini-desktop-app.md) and [docs/gemini-account-bridge.md](docs/gemini-account-bridge.md).
+**Gemini desktop app as your voice: Gemini Link.** Google offers no API into the Mac app, so Freefall reads it: `freefall gemini-link` (or `gemini_link = true`, set by `freefall setup`, inside the app's brain) watches the Gemini app's conversation through macOS Accessibility, with on-device Apple Vision OCR as a fallback, and turns lines that start with "Freefall," (your words, typed or spoken) or Gemini's `FREEFALL:` replies into Freefall tasks. It only reads Gemini; it never types or clicks in it. This uses the Gemini app on your own account and quota, works with the desktop app's voice mode whenever the app shows the transcript, and lets your Colab Qwen (or any planner) do the work. `freefall gemini-link check` shows what it can read. Guide: [docs/gemini-link.md](docs/gemini-link.md).
+
+**Gemini Mac desktop app and connected apps.** The desktop app has its own built-in Computer Use feature with separate plan and region rules. Google does not document adding custom MCP apps inside the Mac desktop app. Register Freefall on the web; connected apps belong to the Google Account and appear on surfaces where Google lists them. If the desktop app does not show Freefall yet, use gemini.google.com or the desktop app's own Computer Use. Read [docs/gemini-desktop-app.md](docs/gemini-desktop-app.md) and [docs/gemini-account-bridge.md](docs/gemini-account-bridge.md).
 
 ## Use any model
 

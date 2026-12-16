@@ -1,0 +1,91 @@
+# Gemini Link: talk to the Gemini desktop app, Freefall does the work
+
+Gemini Link lets you use the **Gemini app for Mac**, signed in with your own Google account, as the voice and chat front end for Freefall. You talk to Gemini as usual; when you ask for something on your Mac, Freefall's planner (for example **Qwen3.5-35B-A3B in your Google Colab**) sees the screen and does the clicking and typing.
+
+- It uses the Gemini app on **your Google account and Gemini plan**. It does not use Antigravity, Gemini CLI or an API key.
+- It only **reads** the Gemini app. It never types into Gemini, clicks in it or reads its network traffic.
+- Every task goes through Freefall's normal safety gate: the current mode (Dry-run, Background, Drive, Guide), confirmations before sending, deleting, paying or entering credentials, and Esc twice to stop.
+
+## Why it works this way
+
+Google offers no API or plug-in point inside the Gemini Mac app, and consumer Google accounts can no longer sign in to Gemini CLI (since 18 June 2026; those accounts were moved to Antigravity and its separate quota). Custom connected apps (Freefall's `gemini-bridge`) work on gemini.google.com, but Google does not document them in the Mac app. What the Mac app does offer, like any Mac app, is its window: Gemini Link reads the conversation from it.
+
+## Set it up
+
+```bash
+freefall setup               # planner = Colab Qwen, decider = local, gemini_link = true; then checks
+freefall gemini-link prime   # copies a one-paragraph instruction for Gemini to the clipboard
+freefall gemini-link check   # can Freefall read the Gemini app right now?
+```
+
+1. Install the Gemini app from [gemini.google/mac](https://gemini.google/mac/), sign in, and open a chat (Option+Shift+Space opens the full window, Option+Space the mini chat).
+2. Paste the `prime` text into a new chat and send it. To make it stick for every chat, including voice, save it under Gemini's **Settings > Personal context / Saved info** (the name differs between rollouts).
+3. Give the process that runs Freefall the **Accessibility** permission (System Settings > Privacy & Security > Accessibility): the Freefall app, or your terminal app for the CLI. For the OCR fallback also give it **Screen Recording**. The Freefall app asks for both during onboarding anyway.
+4. Restart the Freefall app so its brain reads `gemini_link = true`. The brain waits quietly until Gemini is open and readable, then prints `Gemini Link: watching the Gemini app`.
+
+Without the app, run the brain and the link yourself:
+
+```bash
+freefall serve &
+freefall gemini-link --provider colab:qwen3.5-35b-a3b
+```
+
+## Use it
+
+Two ways to start a task, in typed chat or in voice mode:
+
+| You do | What Freefall sees | What happens |
+|---|---|---|
+| Say or type **"Freefall, open Safari and search for the weather"** | your own message starting with the wake word | Freefall runs `open Safari and search for the weather` |
+| Ask Gemini naturally, e.g. "can you open my downloads folder?" (after priming) | Gemini's reply line `FREEFALL: open the Downloads folder in Finder` | Freefall runs that task |
+| Say **"Freefall, stop"** (or Gemini replies `FREEFALL: stop`) | a stop line | the running task stops and queued tasks are dropped |
+
+Wake words default to `freefall`, `free fall`, `skydive` and `sky dive`, followed by a comma, colon or similar (speech-to-text usually adds one), or preceded by "hey"/"ok" ("hey freefall open Mail"). Change them with `--wake jarvis,computer` or `gemini_link_wake = "jarvis"`.
+
+Rules that keep it predictable:
+
+- **History never runs.** Everything already visible when the link starts is ignored. Only new lines start tasks.
+- **Streaming is waited out.** A line runs once it has stopped changing for 0.8 s (`--settle`), so a reply Gemini is still writing, or speech-to-text still revising, does not run half-finished.
+- **Each line runs once.** A message that scrolls away and back is not run again. Saying the same command again ("Freefall, scroll down" twice) runs it again.
+- **One task at a time.** A task that arrives while another runs is queued (up to 8) and starts when the first finishes.
+- **The prompt box is ignored.** Text you are still typing in Gemini's input field never runs.
+
+## Voice mode
+
+Gemini Link works from the text Gemini shows. In typed chat and in voice conversations whose transcript appears in the window, both your words and Gemini's `FREEFALL:` lines are visible and work. If your version of the Gemini app shows no transcript during a voice session, the lines appear once the conversation is saved to the chat; for instant voice control in that case use Freefall's own push to talk (on-device speech-to-text with `freefall setup --local-voice`), which drives the same planner.
+
+## How it reads Gemini
+
+1. **Accessibility (default):** the text elements of the Gemini app's windows, in document order, without the editable prompt box. Fast (usually tens of milliseconds) and exact. It also switches on the accessibility tree for Chromium-based builds (`AXManualAccessibility`).
+2. **On-device OCR (fallback):** when the accessibility tree has no conversation text, the Gemini window is captured with `screencapture -l <window>` and read with Apple Vision (`VNRecognizeTextRequest`), at most about once a second. Nothing leaves the Mac. Needs Screen Recording.
+
+`--source ax` or `--source ocr` forces one of them; `freefall gemini-link check --verbose` prints what was read.
+
+## Settings
+
+| Setting | CLI flag | Default | Meaning |
+|---|---|---|---|
+| `gemini_link` | (brain) | `false` | The brain started by the app or `freefall serve` runs the link |
+| `gemini_link_source` | `--source` | `auto` | `auto`, `ax` or `ocr` |
+| `gemini_link_wake` | `--wake` | `freefall, free fall, skydive, sky dive` | comma-separated wake words |
+| | `--settle` | `0.8` | seconds a line must hold still |
+| | `--poll` | `0.35` | seconds between reads (slower automatically for huge chats) |
+| | `--mode`, `--provider`, `--decider` | the session's | per-task overrides for the CLI link |
+| | `--print-only` | | print tasks instead of running them (for testing) |
+
+Every setting also works as an environment variable, e.g. `FREEFALL_GEMINI_LINK=1`.
+
+## Troubleshooting
+
+| Symptom | Fix |
+|---|---|
+| `the Gemini app is not running` | Open Gemini. The brain keeps waiting and starts by itself. |
+| `Accessibility permission is off for this process` | Allow the Freefall app (or your terminal) in System Settings > Privacy & Security > Accessibility, then restart it. |
+| `check` reads 0 text blocks | Open a chat window (not just the menu bar). If AX still reads nothing, allow Screen Recording so OCR can work, or try `--source ocr`. |
+| Gemini explains how to do it instead of replying `FREEFALL:` | Run `freefall gemini-link prime` again in that chat, or save the text in Saved info. Or start your message with "Freefall," and skip Gemini's reply entirely. |
+| A task does not start | `Gemini Link: could not start ...` in the brain log says why: usually the app is not connected, or the mode does not allow acting. Try `--print-only` to see what is parsed. |
+| Tasks start twice | Possible only if the exact same line appears twice in the chat; that is treated as a repeated command. |
+
+## Privacy
+
+Gemini Link reads the visible Gemini conversation on your Mac to find task lines. The text is not stored or sent anywhere by the link; only the task text is passed to Freefall's own brain, which then plans with your configured planner (for Colab Qwen: screen frames go to your Colab runtime). What you tell Gemini goes to Google under your account, as always.

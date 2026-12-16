@@ -5,6 +5,14 @@ from the Gemini desktop app for Mac, without spending Antigravity quota.
 
 ## What works today
 
+- **Gemini Link (new): the desktop app as your voice, Freefall as the hands.**
+  `freefall gemini-link` (or `gemini_link = true` in the brain, set by
+  `freefall setup`) reads the Gemini Mac app's conversation through
+  Accessibility, with on-device OCR as a fallback, and turns "Freefall, ..."
+  lines and Gemini's `FREEFALL:` replies into Freefall tasks planned by your
+  configured model, such as Qwen in your Colab. It works in the desktop app,
+  on your own account and Gemini plan, and only reads the app. See
+  [gemini-link.md](gemini-link.md).
 - **The Gemini desktop app's own Computer Use.** Google's Mac app can click,
   type and fill forms in its own isolated window. You start tasks in Gemini, not
   in Freefall. It requires an eligible personal Google Account and Google AI
