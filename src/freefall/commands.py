@@ -118,6 +118,32 @@ MAX_ELEMENT_ID = 100_000
 _ELEMENT = re.compile(r"#(\d{1,6})\b(.*)$", re.S)
 
 
+_CLICK_COUNT_WORDS = {"double": 2, "twice": 2, "triple": 3}
+# Words that would make a different action than a plain click: never ignored as a label.
+_CLICK_CHANGING_WORDS = {
+    "shift",
+    "cmd",
+    "command",
+    "ctrl",
+    "control",
+    "alt",
+    "option",
+    "opt",
+    "fn",
+    "hold",
+    "held",
+    "down",
+    "up",
+    "drag",
+    "long",
+    "press",
+    "release",
+    "x0",
+    "x4",
+    "x5",
+}
+
+
 def quote(text: str) -> str:
     """Double-quoted, with the escapes `_unquote` (and the Swift parser) read."""
     s = text.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n").replace("\t", "\\t")
@@ -456,17 +482,33 @@ def parse_line(
             return bad(f"point {xy[0]},{xy[1]} outside screenshot")
         button = "right" if verb_raw in {"rightclick", "right_click"} else "left"
         count = 1
+        loose = False  # a count word or a label: send the clients a canonical line
         for t in tokens[2:]:
             tl = t.lower()
+            loose = loose or tl not in {"left", "right", "middle"} and not re.fullmatch(r"x[1-3]", tl)
             if tl in {"left", "right", "middle"}:
                 button = tl
             elif re.fullmatch(r"x[1-3]", tl):
                 count = int(tl[1:])
-            else:
+            elif tl in _CLICK_COUNT_WORDS:
+                count = _CLICK_COUNT_WORDS[tl]
+            elif (
+                tl.strip("\"'") in _CLICK_CHANGING_WORDS
+                or re.fullmatch(r"x\d+", tl)
+                or not re.fullmatch(r"[\"'“‘]?[^\W\d_][\w'’.-]*[\"'”’]?", t)
+            ):
                 return bad(f"unknown click option {t!r}")
+            else:
+                # A label after the point ("click 750 534 save", as Qwen models
+                # write): the point is the action, the rest only names it.
+                break
         if not 1 <= count <= 3:
             return bad("click count must be 1-3")
-        return Command("click", {"x": xy[0], "y": xy[1], "button": button, "count": count}, raw, index)
+        click = Command("click", {"x": xy[0], "y": xy[1], "button": button, "count": count}, raw, index)
+        if loose:
+            # The Swift and Rust clients parse the strict grammar only.
+            click.source, click.raw = raw, format_command(click)
+        return click
 
     if verb == "drag":
         v = _nums(tokens, 4)

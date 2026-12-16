@@ -69,7 +69,8 @@ def test_rejections():
     assert isinstance(parse_line("press cmd+notakey"), Rejected)
     assert isinstance(parse_line("wait 999999"), Rejected)
     assert isinstance(parse_line("click 2000 10", width=1280, height=800), Rejected)
-    assert isinstance(parse_line("click 1 2 sideways"), Rejected)
+    for tail in ("shift", "cmd", "hold", "drag", "x4", "5", "+"):
+        assert isinstance(parse_line(f"click 1 2 {tail}"), Rejected), tail
     assert isinstance(parse_line("task activate abc"), Rejected)
     assert isinstance(parse_line('type ""'), Rejected)
 
@@ -90,3 +91,15 @@ def test_code_fences_and_flush():
     out = parse_all(text)
     assert [c.verb for c in out] == ["click", "press", "done"]
     assert [c.index for c in out] == [0, 1, 2]
+
+
+def test_click_label_after_the_point_is_ignored():
+    # Qwen models sometimes name the target after the point.
+    saved = cmd("click 750 534 save")
+    assert saved.args == {"x": 750, "y": 534, "button": "left", "count": 1}
+    assert (saved.raw, saved.as_written) == ("click 750 534 left", "click 750 534 save")  # clients get the strict line
+    assert cmd("click 5 6 right x2").raw == "click 5 6 right x2"
+    assert cmd('click 750 534 left "Save"').args["button"] == "left"
+    assert cmd("click 10 20 right Don't Save").args == {"x": 10, "y": 20, "button": "right", "count": 1}
+    assert cmd("click 10 20 double").args["count"] == 2
+    assert cmd("click 10 20 left twice").args["count"] == 2

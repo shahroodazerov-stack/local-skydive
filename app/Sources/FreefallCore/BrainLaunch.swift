@@ -55,6 +55,11 @@ public enum BrainLaunch {
         Provider(name: "Colab (Qwen)", vendor: "colab", keyAccount: nil,
                  defaultModel: "qwen3.5-35b-a3b",
                  keyHint: "Runs Qwen3.5-35B-A3B in your Google Colab runtime (see docs/google-colab-qwen35.md)"),
+        // Strata on this Mac or your own GPU box. A keyed Strata reads STRATA_API_KEY
+        // from the brain's environment (see docs/strata.md).
+        Provider(name: "Strata (Qwen)", vendor: "strata", keyAccount: nil,
+                 defaultModel: "qwen3.6-35b-a3b",
+                 keyHint: "Runs Qwen on this Mac or your own GPU with the Strata engine (see docs/strata.md)"),
         Provider(name: ChatGPTPlan.providerName, vendor: "chatgpt", keyAccount: nil,
                  defaultModel: "default", keyHint: "Uses your own Codex CLI (codex login), no API key"),
         Provider(name: "Demo", vendor: "fake", keyAccount: nil,

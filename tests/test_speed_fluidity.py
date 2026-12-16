@@ -92,6 +92,7 @@ def test_selected_http_planner_warms_once_and_first_task_reuses_it(monkeypatch):
         "qwen-colab:qwen3.5-35b-a3b",
         "google-colab:qwen3.5-35b-a3b",
         "colab-qwen:qwen3.5-35b-a3b",
+        "strata:",
     ],
 )
 def test_every_local_and_colab_vendor_is_warmable(monkeypatch, spec):

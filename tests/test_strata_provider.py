@@ -182,4 +182,15 @@ def test_setup_planner_strata_saves_and_checks(server, tmp_path, monkeypatch, ca
     path = tmp_path / "config.toml"
     assert main(["setup", "--planner", "strata", "--no-gemini-link", "--config", str(path)]) == 0
     assert 'provider = "strata:"' in path.read_text()
+    assert "max_edge = 1024" in path.read_text()  # fewer image tokens, faster Qwen steps
     assert "reads screenshots" in capsys.readouterr().out
+
+
+def test_setup_keeps_a_screenshot_size_the_user_chose(server, tmp_path, monkeypatch):
+    from freefall.cli import main
+
+    monkeypatch.setenv("FREEFALL_STRATA_BASE_URL", server)
+    path = tmp_path / "config.toml"
+    path.write_text("max_edge = 1600\n")
+    assert main(["setup", "--planner", "strata", "--no-gemini-link", "--config", str(path)]) == 0
+    assert "max_edge = 1600" in path.read_text() and "1024" not in path.read_text()

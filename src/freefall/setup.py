@@ -21,6 +21,10 @@ from .config import CONFIG_PATHS
 
 COLAB_PROVIDER = "colab:qwen3.5-35b-a3b"
 STRATA_PROVIDER = "strata:"
+# Screenshots for a Qwen planner on your own GPU or Colab. Measured with a real
+# Qwen3.5 model (scripts/dev/size_study.py): clicks as accurate as at 1280 px,
+# about 40% faster steps (fewer image tokens); 896 px lost accuracy.
+QWEN_MAX_EDGE = 1024
 
 _KEY_LINE = re.compile(r"^\s*([A-Za-z0-9_\-]+)\s*=")
 _TABLE_LINE = re.compile(r"^\s*\[")
@@ -147,6 +151,17 @@ def check_listen(cfg: Any, out: Callable[[str], None]) -> bool:
     return _check("Listening", True, f'hears "Freefall, ..." on the microphone with {spec}, on this Mac', out)
 
 
+def _max_edge_is_default(args: Any) -> bool:
+    """True unless the user already chose a screenshot size of their own."""
+    from .config import Config, load_config
+
+    try:
+        cfg = load_config(Path(args.config).expanduser() if args.config else None)
+    except Exception:
+        return True
+    return cfg.max_edge in (Config().max_edge, QWEN_MAX_EDGE)
+
+
 def cmd_setup(args: Any) -> int:
     out = print
     values: dict[str, Any] = {}
@@ -156,6 +171,8 @@ def cmd_setup(args: Any) -> int:
         values["provider"] = STRATA_PROVIDER
     elif args.planner:
         values["provider"] = args.planner
+    if args.planner in ("colab", "strata") and _max_edge_is_default(args):
+        values["max_edge"] = QWEN_MAX_EDGE
     if args.decider:
         values["decider"] = args.decider
     if args.gemini_link is not None:

@@ -33,6 +33,7 @@ def test_setup_writes_config_and_reports_missing_pieces(tmp_path, capsys, monkey
     assert data == {
         "fps": 2.0,
         "provider": "colab:qwen3.5-35b-a3b",
+        "max_edge": 1024,
         "decider": "local",
         "gemini_link": True,
         "gemini_link_wake": "jarvis",

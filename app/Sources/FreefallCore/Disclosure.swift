@@ -17,6 +17,8 @@ public enum Disclosure {
         case "dashscope", "qwen", "qwen-omni": return "Alibaba Cloud"
         // Qwen running in the user's own Google Colab runtime: frames leave this Mac for that runtime.
         case "colab", "qwen-colab", "google-colab", "colab-qwen": return "Google Colab (your runtime)"
+        // Strata on the user's own machine (or the address they pointed Freefall at).
+        case "strata": return "Strata (your machine)"
         default: return nil
         }
     }

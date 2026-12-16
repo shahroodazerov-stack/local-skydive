@@ -45,6 +45,7 @@ It asks `/v1/models` which model is loaded, then sends one small picture with a 
 | `FREEFALL_STRATA_BASE_URL` or `--url` | `http://127.0.0.1:8080/v1` | Strata's API address |
 | `FREEFALL_STRATA_API_KEY` or `STRATA_API_KEY` | none | Bearer key, read from the environment at call time and never written to disk |
 | `strata_think = true` in the config | `false` | Strata thinks at "high" by default. Freefall turns that off (`reasoning_effort: "none"` and `enable_thinking: false`) so each step returns a command line quickly. Turn it back on for hard tasks. |
+| `max_edge` | `1024` after `setup --planner strata` | Screenshot size. Fewer image tokens, faster steps; see the size measurements in [the Colab guide](google-colab-qwen35.md#make-it-faster). |
 | `strata:<model>` | `strata:` | Strata serves whatever it loaded; the name only changes how clicks are read (below). |
 
 **Click coordinates.** Qwen3.5, Qwen3.6, Qwen4 and Qwen3-VL point on a 0-1000 grid, and Freefall reads `strata:` clicks that way. If you load a model that points in pixels (Qwen2.5-VL, for example), name it, e.g. `strata:qwen2.5-vl-7b`, or set `coordinate_space` in the config.

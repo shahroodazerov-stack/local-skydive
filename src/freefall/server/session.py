@@ -43,7 +43,7 @@ ACTION_TIMES_KEPT = 200
 MODES = {"dry-run", "background", "drive", "guide"}
 GUIDE_HISTORY = 6  # earlier question/answer pairs a Guide follow-up sees
 # Planners that can get ready while the user is still speaking: Codex starts
-# its local app-server, and local/Colab-compatible HTTP planners warm their
+# its local app-server, and local/Colab/Strata HTTP planners warm their
 # pooled connection and TLS session (providers without warm() are skipped).
 WARM_VENDORS = {
     "chatgpt",
@@ -56,6 +56,7 @@ WARM_VENDORS = {
     "qwen-colab",
     "google-colab",
     "colab-qwen",
+    "strata",
 }
 TASK_HISTORY = 6  # earlier requests and how they ended, for follow-ups ("that game", "under that")
 HISTORY_TTL_S = 30 * 60  # an earlier task is context for half an hour
