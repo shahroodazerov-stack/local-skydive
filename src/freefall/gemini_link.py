@@ -111,6 +111,32 @@ def _wake_pattern(wake_words: Iterable[str]) -> re.Pattern[str]:
     )
 
 
+# After a wake word with no comma, these start prose about Freefall, not a
+# request ("Freefall is great", "Freefall was slow"). "can you ..." is a request.
+_PROSE_NEXT = frozenset(
+    "is was are were isn't wasn't 's has have had can could will would should does did doesn't "
+    "and or but of in on at to for from with by as that which who really seems looks sounds".split()
+)
+
+
+def _edit_distance(a: str, b: str) -> int:
+    prev = list(range(len(b) + 1))
+    for i, ca in enumerate(a, 1):
+        cur = [i]
+        for j, cb in enumerate(b, 1):
+            cur.append(min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (ca != cb)))
+        prev = cur
+    return prev[-1]
+
+
+def _near(heard: str, wake: str, *, strict: bool = False) -> bool:
+    """A misheard wake word: one edit off, two for long words like "freefall".
+    strict (two words run together, "free full"): one edit at most."""
+    if not heard or not wake:
+        return False
+    return _edit_distance(heard, wake) <= (1 if strict or len(wake) < 8 else 2)
+
+
 @dataclass(frozen=True)
 class Trigger:
     """One task request found in the Gemini conversation.
@@ -132,7 +158,7 @@ class TriggerParser:
         self.wake_words = tuple(wake_words)
         self._re = _wake_pattern(self.wake_words)
 
-    def parse_line(self, line: str) -> Trigger | None:
+    def parse_line(self, line: str, *, allow_example: bool = False) -> Trigger | None:
         folded = _fold(line)
         if not folded or len(folded) > MAX_TASK_CHARS + 40:
             return None
@@ -153,9 +179,42 @@ class TriggerParser:
         source = "gemini" if _GEMINI_MARKER_RE.match(line) else "user"
         if _fold(task).rstrip(".!") in STOP_WORDS:
             return Trigger(task="stop", stop=True, source=source)
-        if _fold(task) == _fold(PRIME_EXAMPLE):
+        if not allow_example and _fold(task) == _fold(PRIME_EXAMPLE):
             return None  # Gemini repeating the priming example back
         return Trigger(task=task, source=source)
+
+    def parse_spoken(self, text: str) -> Trigger | None:
+        """A transcript from the microphone: one spoken sentence.
+
+        Speech-to-text often drops the comma ("Freefall open Notes") or
+        misspells the wake word ("Freeful", "Free full"), and a sentence
+        spoken into the mic that starts with the wake word is meant for
+        Freefall. So the separator is optional here, unless the next word
+        reads as prose ("Freefall is ..."), and a near miss of a wake word
+        counts. The priming example is a real request when spoken.
+        """
+        trig = self.parse_line(text, allow_example=True)
+        if trig is not None:
+            return trig
+        words = text.split()
+        # One word first, so "Freefall is ..." is judged as prose before
+        # "freefall" + "is" could pass for a two-word near miss.
+        for n in (1, 2):
+            if len(words) <= n:
+                continue
+            head = re.sub(r"[^a-z]", "", _fold(" ".join(words[:n])))
+            if not any(_near(head, w, strict=n > 1) for w in self._squashed):
+                continue
+            rest = words[n:]
+            nxt = [re.sub(r"[^a-z']", "", _fold(w)) for w in rest[:2]] + [""]
+            if nxt[0] in _PROSE_NEXT and nxt[1] != "you":
+                return None
+            return self.parse_line(f"{self.wake_words[0]}, {' '.join(rest)}", allow_example=True)
+        return None
+
+    @property
+    def _squashed(self) -> list[str]:
+        return [re.sub(r"[^a-z]", "", _fold(w)) for w in self.wake_words]
 
     def parse(self, lines: Iterable[str]) -> list[Trigger]:
         out: list[Trigger] = []
@@ -826,7 +885,7 @@ class MicTriggers:
         self._failed = False
         self.transcribed += 1
         self.last_text = text
-        trig = self.parser.parse_line(text)
+        trig = self.parser.parse_spoken(text)
         if trig is None:
             return None
         trig = replace(trig, source=MIC_SOURCE)

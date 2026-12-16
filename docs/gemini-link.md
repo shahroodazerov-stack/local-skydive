@@ -68,7 +68,9 @@ How it behaves:
 - **Only wake-word sentences count.** Each thing you say is transcribed on the Mac and dropped unless it starts with a wake word. "Freefall, open Safari" starts a task, and "Freefall, stop" stops one at once.
 - **Nothing leaves the Mac.** The listener hears everything said near the Mac, so it refuses any speech-to-text that runs in the cloud. It uses `gemini_link_stt`, or your `stt` if that runs on this Mac, or else `parakeet:v3`. Any on-device model works: `parakeet:v3`, `canary:180m-flash`, `whisper:small`, `whisper:turbo` or a loopback `whisper-local` server.
 - **One request runs once.** When the same request is also seen in Gemini's window, or Gemini reads it back aloud through the speakers, the duplicate is dropped.
-- **It is fast.** It waits only for you to stop talking (about half a second) plus the transcription, not for Gemini's window to settle.
+- **It is fast.** It waits only for you to stop talking (about half a second) plus the transcription, about 0.15 s with Parakeet on a laptop CPU. It does not wait for Gemini's window to settle.
+- **It forgives speech-to-text.** Spoken, "Freefall open Notes" works without the comma, and a misheard "Freeful" or "Free fall" still counts. "Freefall is great" and "free fall in physics class" do not. For the best results, make a tiny pause after "Freefall".
+- **Tested with real speech recognition.** `scripts/dev/real_listen.py` speaks 16 sentences in two voices at two speeds through the VAD, Parakeet v3 and the parser. Across runs, 29 to 32 of 32 requests were caught and 0 of 28 other sentences fired.
 - **It needs the Microphone permission** for the process that runs Freefall: the Freefall app (which already asks for it for push to talk), or your terminal for `freefall gemini-link --listen`. It needs neither Accessibility nor Screen Recording, so it starts even while the screen reader is still waiting for them.
 
 ## How it reads Gemini

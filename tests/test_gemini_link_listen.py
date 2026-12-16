@@ -355,3 +355,59 @@ def test_real_recordings_are_cut_into_one_utterance_each():
     asyncio.run(mic.run(chunks_of(pcm)))
     assert stt.calls == 4 and mic.fired == 2
     assert submitted == ["open TextEdit and type hello"] and stops == [True]
+
+
+# Transcripts Parakeet v3 actually produced for synthetic speech (two voices,
+# two speeds; scripts/dev/real_listen.py). Commas come and go, the wake word
+# is misheard, and prose that starts with it must not run.
+@pytest.mark.parametrize(
+    "heard,task",
+    [
+        (
+            "Free Fall, open safari and search for the weather in Paris.",
+            "open safari and search for the weather in Paris",
+        ),
+        ("Free fall stop.", "stop"),
+        ("Freeful stop.", "stop"),
+        ("Free fall open the downloads folder.", "open the downloads folder"),
+        ("Freefall open the downloads folder.", "open the downloads folder"),
+        ("Freeful open the Downloads folder.", "open the Downloads folder"),
+        ("Freefall mute the volume.", "mute the volume"),
+        ("Skydive scroll down.", "scroll down"),
+        ("Free Fall can you open the calendar?", "can you open the calendar?"),
+        ("Freeful, can you open the calendar?", "can you open the calendar?"),
+        ("Okay Freefall, take a screenshot.", "take a screenshot"),
+    ],
+)
+def test_real_transcripts_with_the_wake_word_run(heard, task):
+    trig = TriggerParser().parse_spoken(heard)
+    assert trig is not None
+    assert ("stop" if trig.stop else trig.task) == task
+
+
+@pytest.mark.parametrize(
+    "heard",
+    [
+        "Hey Gemini, what's the capital of Australia?",
+        "I was reading about free fall in physics class today.",
+        "Can you tell me a joke about cats?",
+        "Free Fall is a really cool project.",
+        "Freefall is a really cool project.",
+        "Freeful is a really cool project.",
+        "Free fall is the motion of a body under gravity.",
+        "Free four is the motion of a body under gravity.",
+        "3 4 is the motion of a body under gravity.",
+        "Freely available tools are great.",
+        "Skyline views from the hotel were amazing.",
+        "Freefall was slow yesterday.",
+        "Freefall",
+    ],
+)
+def test_real_transcripts_without_a_request_do_not_run(heard):
+    assert TriggerParser().parse_spoken(heard) is None
+
+
+def test_typed_text_still_needs_the_separator():
+    # On screen, "Freefall open Notes" with no comma stays prose; only the mic is lenient.
+    assert TriggerParser().parse_line("Freefall open the downloads folder") is None
+    assert TriggerParser().parse_line("Freeful, open Notes") is None
