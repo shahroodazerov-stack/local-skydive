@@ -499,3 +499,23 @@ def test_a_misheard_first_half_with_a_clear_fall_still_counts(heard, task):
 )
 def test_near_misses_that_are_ordinary_speech_do_not_count(text):
     assert TriggerParser().parse_spoken(text) is None
+
+
+def test_a_microphone_that_gives_only_zeros_is_reported_once():
+    link, submitted, _, said = make_link()
+    mic = MicTriggers(ScriptedSTT(), TriggerParser(), link.offer, say=said.append)
+    asyncio.run(mic.run(chunks_of(silence(12.0))))
+    assert [s for s in said if "only silence" in s] == [gl.MIC_SILENT_MESSAGE]
+    assert "Privacy & Security > Microphone" in gl.MIC_SILENT_MESSAGE
+
+
+def test_a_quiet_room_is_not_reported():
+    # Real microphones always carry a little noise: never exact zeros.
+    import random
+
+    rng = random.Random(1)
+    noise = array.array("h", (rng.randint(-3, 3) for _ in range(RATE * 12))).tobytes()
+    link, _, _, said = make_link()
+    mic = MicTriggers(ScriptedSTT(), TriggerParser(), link.offer, say=said.append)
+    asyncio.run(mic.run(chunks_of(noise)))
+    assert not any("only silence" in s for s in said)

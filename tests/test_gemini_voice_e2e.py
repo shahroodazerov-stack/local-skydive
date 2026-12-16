@@ -83,3 +83,29 @@ def test_saying_freefall_then_the_task_runs_it_in_the_brain(monkeypatch):
     cmds = events[-1]["data"]["cmds"]
     assert cmds[0]["line"] == 'open "Safari"' and cmds[0]["mode"] == "dry-run"
     assert any('heard "Freefall"' in s for s in said)
+
+
+def test_voice_mode_problems_show_in_the_app(capsys):
+    from freefall.server import link_notices
+
+    shown = []
+
+    class Session:
+        async def emit(self, kind, **data):
+            shown.append((kind, data["text"]))
+
+    hub = types.SimpleNamespace(sessions=set())
+
+    async def run():
+        say = link_notices(hub, wait_s=2.0, step_s=0.01)
+        say(gl.MIC_SILENT_MESSAGE)  # before the app connected
+        say('Gemini Link: heard "Freefall"; say what to do')  # routine: log only
+        await asyncio.sleep(0.05)
+        hub.sessions = {Session()}
+        await asyncio.sleep(0.1)
+        say("note: Gemini Link is not listening: no speech model")
+        await asyncio.sleep(0.05)
+
+    asyncio.run(run())
+    assert shown == [("say", gl.MIC_SILENT_MESSAGE), ("say", "Gemini Link is not listening: no speech model")]
+    assert 'heard "Freefall"' in capsys.readouterr().out  # still in the brain's log

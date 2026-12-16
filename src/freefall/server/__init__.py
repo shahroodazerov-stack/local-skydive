@@ -190,12 +190,46 @@ async def serve(host, port, cfg):
             if getattr(cfg, "gemini_link", False):
                 from ..gemini_link import start_in_brain
 
-                link = start_in_brain(hub_caller(hub), cfg)
+                link = start_in_brain(hub_caller(hub), cfg, say=link_notices(hub))
             try:
                 await asyncio.Future()
             finally:
                 if link is not None:
                     link.cancel()
+
+
+def link_notices(hub, wait_s: float = 30.0, step_s: float = 0.5):
+    """Gemini Link's `say`: print everything; show the warnings that stop voice
+    mode from working (no microphone access, no speech model) in the app too.
+    The listener can start before the app connects, so a warning waits a
+    little for a session."""
+    from ..gemini_link import MIC_SILENT_MESSAGE
+
+    def important(message: str) -> bool:
+        return message == MIC_SILENT_MESSAGE or message.startswith(
+            ("note: Gemini Link is not listening", "note: Gemini Link stopped listening")
+        )
+
+    async def show(text: str) -> None:
+        for _ in range(int(wait_s / step_s) + 1):
+            if hub.sessions:
+                for s in list(hub.sessions):
+                    await s.emit("say", text=text)
+                return
+            await asyncio.sleep(step_s)
+
+    def say(message: str) -> None:
+        print(message, flush=True)
+        if important(message):
+            text = message.removeprefix("note: ")
+            task = asyncio.get_running_loop().create_task(show(text))
+            _NOTICES.add(task)
+            task.add_done_callback(_NOTICES.discard)
+
+    return say
+
+
+_NOTICES: set = set()
 
 
 def hub_caller(hub):

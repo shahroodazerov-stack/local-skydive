@@ -110,7 +110,7 @@ Every setting also works as an environment variable, e.g. `FREEFALL_GEMINI_LINK=
 | Gemini explains how to do it instead of replying `FREEFALL:` | Run `freefall gemini-link prime` again in that chat, or save the text in Saved info. Or start your message with "Freefall," and skip Gemini's reply entirely. |
 | A task does not start | `Gemini Link: could not start ...` in the brain log says why: usually the app is not connected, or the mode does not allow acting. Try `--print-only` to see what is parsed. |
 | `Gemini Link is not listening: ... not downloaded` | Run `freefall speech-model install parakeet:v3` (or set `gemini_link_stt` to a model you have), then restart. |
-| Listening hears nothing | Allow the Freefall app (or your terminal) under System Settings > Privacy & Security > Microphone. `freefall gemini-link --listen --print-only` prints each task it hears. |
+| Listening hears nothing | Allow the Freefall app (or your terminal) under System Settings > Privacy & Security > Microphone. When macOS hands Freefall only silence, the app says so in its overlay ("the microphone gives only silence…") within a few seconds of starting, as it does when listening could not start at all. `freefall gemini-link --listen --print-only` prints each task it hears. |
 | Tasks start twice | Possible only if the exact same line appears twice in the chat; that is treated as a repeated command. |
 
 ## Why Gemini routes the task and Qwen does the clicking

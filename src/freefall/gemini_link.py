@@ -844,6 +844,13 @@ class GeminiLink:
 
 LISTEN_DEFAULT_STT = "parakeet:v3"
 LISTEN_MAX_UTTERANCE_S = 15.0
+# Digital silence (all zero samples) this long means no microphone access.
+MIC_SILENT_WARN_S = 5.0
+MIC_SILENT_MESSAGE = (
+    'Gemini Link: the microphone gives Freefall only silence, so it cannot hear "Freefall". '
+    "Allow Freefall (or your terminal) in System Settings > Privacy & Security > Microphone, "
+    "check the input device in System Settings > Sound, then restart Freefall."
+)
 # After the wake word alone, the next sentence within this long is the task.
 LISTEN_FOLLOW_UP_S = 8.0
 
@@ -905,9 +912,17 @@ class MicTriggers:
         from .audio.vad import EnergyVAD
 
         vad = None
+        silent_s, warned = 0.0, False
         async for pcm, rate in chunks:
             if vad is None:
                 vad = EnergyVAD(rate=rate, max_utterance_s=self.max_utterance_s)
+            # macOS hands a process without the Microphone permission exact
+            # zeros, with no error. A real microphone is never that quiet.
+            if not warned:
+                silent_s = silent_s + len(pcm) / 2 / rate if not any(pcm) else 0.0
+                if silent_s >= MIC_SILENT_WARN_S:
+                    warned = True
+                    self.say(MIC_SILENT_MESSAGE)
             for event in vad.feed(pcm, emit_speech=False):
                 if event.kind == "end":
                     await self.utterance(event.pcm, rate)
@@ -1079,11 +1094,16 @@ async def run_in_brain(
             listener.cancel()
 
 
-def start_in_brain(call: Callable[..., Awaitable[Any]], cfg: Any) -> "asyncio.Task[None] | None":
+def start_in_brain(
+    call: Callable[..., Awaitable[Any]],
+    cfg: Any,
+    *,
+    say: Callable[[str], None] = lambda message: print(message, flush=True),
+) -> "asyncio.Task[None] | None":
     if sys.platform != "darwin":
         print("note: Gemini Link reads the Gemini desktop app and runs on macOS only", flush=True)
         return None
-    return asyncio.create_task(run_in_brain(call, cfg), name="gemini-link")
+    return asyncio.create_task(run_in_brain(call, cfg, say=say), name="gemini-link")
 
 
 # --------------------------------------------------------------------------
