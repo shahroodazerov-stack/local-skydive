@@ -1400,6 +1400,9 @@ def build_parser() -> argparse.ArgumentParser:
     from .setup import add_parser as add_setup_parser
 
     add_setup_parser(sub)  # freefall setup: Colab Qwen planner + Gemini Link in one step
+    from .strata_cmd import add_parser as add_strata_parser
+
+    add_strata_parser(sub)  # freefall strata check: Strata's local Qwen server as the planner
 
     notes = sub.add_parser("notes", help="per-app notes: instructions the model follows in one app only")
     notes.add_argument("--config", help="TOML config path")

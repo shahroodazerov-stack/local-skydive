@@ -400,6 +400,19 @@ The first llama.cpp run compiles `llama-server` for your GPU (5-12 minutes) and 
 
 The random tunnel key is saved in `~/.freefall/colab.json` (folder `0700`, file `0600`) and is never printed. Read the full guide: [docs/google-colab-qwen35.md](docs/google-colab-qwen35.md).
 
+## Strata: Qwen on your own GPU or Mac
+
+[Strata](https://github.com/Niko1221/Strata) runs Qwen mixture-of-experts models (Qwen3.6-35B-A3B, Qwen4-35B-A3B and others) on NVIDIA or AMD GPUs and Apple Silicon, with an OpenAI-compatible API. Freefall uses it as the planner with the `strata:` provider:
+
+```bash
+strata launch --family qwen36 --vision on            # on the machine with the GPU
+export STRATA_API_KEY=$(strata launch --show-key)    # only if your Strata asks for a key
+freefall strata check                                # server, model, reads a test picture, timing
+freefall setup --planner strata
+```
+
+Thinking is off by default for fast steps (`strata_think = true` turns it on), and clicks are read on Qwen's 0-1000 grid. Another machine: `--url https://...` or `FREEFALL_STRATA_BASE_URL`. See [docs/strata.md](docs/strata.md).
+
 ## Use your Gemini account, not Antigravity quota
 
 Since **18 June 2026**, Gemini CLI does not serve the consumer Google-account sign-in (free, Google AI Pro, Google AI Ultra). Those accounts moved to Antigravity CLI (`agy`), which uses separate Antigravity quota. Freefall does not use Antigravity credentials or quota.
@@ -439,6 +452,7 @@ This uses the connected-app quota of your **Gemini account**, not Antigravity. G
 | `deepseek:<model>` | DeepSeek Chat Completions, streamed with thinking off, e.g. `deepseek:deepseek-flash` (`deepseek-v4-pro` cannot read images) |
 | `ollama:<model>`, `lmstudio:<model>`, `vllm:<model>`, `openai-compatible:<model>` | local or self-hosted servers |
 | `colab:<model>` or `colab:` (`qwen-colab:`, `google-colab:`, `colab-qwen:`) | Qwen3.5-35B-A3B in your own Google Colab runtime over HTTPS, set up by `freefall colab start` or `freefall colab connect`. No provider API key; thinking off by default for fast replies. See [Qwen in Google Colab](#qwen35-35b-a3b-in-your-google-colab) |
+| `strata:` or `strata:<model>` | Qwen MoE models on your own GPU or Mac through the [Strata](https://github.com/Niko1221/Strata) engine (`http://127.0.0.1:8080/v1` by default, key from `STRATA_API_KEY`). Thinking off by default. See [Strata](#strata-qwen-on-your-own-gpu-or-mac) |
 | `chatgpt:` or `chatgpt:<model>` | your ChatGPT plan, no API key: runs the Codex CLI you installed and signed in with (`codex login`), locked down (no shell, apps, web search or MCP servers, read-only, ephemeral) to one tool that returns command lines. In the app: Settings > Models > Use my ChatGPT plan |
 
 Decision models (`--decider`): `openai:gpt-6-luna` (OpenAI Decisions API), `structured:<provider string>` (JSON answers from any provider above), `jev` (TypeSafe), `jev:openrouter:typesafe/jev-1.14` (Jev through OpenRouter's Decisions API, same OpenRouter key as the planner), `nemotron` (NVIDIA Nemotron 3.5 Decision 8B on your own vLLM or SGLang server, no key, text only: frames are not sent, the safety gate keeps its offline check as a floor, a malformed or empty reply asks instead of running, and Live mode's `check` tool and MCP `decide` do not work; `FREEFALL_NEMOTRON_BASE_URL`, default `http://127.0.0.1:8000/v1`), `local` (offline heuristics, used when no key is set).
@@ -460,7 +474,7 @@ In the app, download and pick one in Settings > Voice. From the command line: `f
 
 To remove a downloaded model, run `freefall speech-model remove <model>`, for example `freefall speech-model remove parakeet:v3`. If Windows says a file is in use, close the program using the model and retry. The command prints `missing` once the model folder is gone.
 
-Provider keys are read from environment variables (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`, `OPENROUTER_API_KEY`, `DEEPSEEK_API_KEY`, ...) at call time and never written to disk. Use another variable name with `--key-env anthropic=MY_CLAUDE_KEY`. The optional Colab tunnel key is the exception: `freefall colab connect` saves it in a private `0600` file (`~/.freefall/colab.json`) so the `colab:` provider can use it. See `.env.example`.
+Provider keys are read from environment variables (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`, `OPENROUTER_API_KEY`, `DEEPSEEK_API_KEY`, ...) at call time and never written to disk. Use another variable name with `--key-env anthropic=MY_CLAUDE_KEY`. `STRATA_API_KEY` (or `FREEFALL_STRATA_API_KEY`) works the same way for Strata. The optional Colab tunnel key is the exception: `freefall colab connect` saves it in a private `0600` file (`~/.freefall/colab.json`) so the `colab:` provider can use it. See `.env.example`.
 
 Pointer lane (optional): with `FREEFALL_POINTER=dexter` and `FREEFALL_DEXTER_URL=ws://host:port/ws` pointing at a running Dexter-1 server, the planner can write `point "Click the \"Apply\" button"` and a small pointer model finds the target. The clicks, scrolls and drags it returns go through the same safety gate and modes. It only sees frames of the one app the client targets. On an M1 Pro (MLX) a step takes about 0.95 s; a 4090-class GPU is built for about 0.13 s. `freefall doctor` checks the connection. The instruction text and the app's frames go to that server: for a remote one use `wss://` or an SSH tunnel and set `DEXTER_SERVER_KEY` (server) and `FREEFALL_DEXTER_KEY` (Freefall); `ws://` to another host is refused unless `FREEFALL_DEXTER_ALLOW_CLEARTEXT=1`.
 

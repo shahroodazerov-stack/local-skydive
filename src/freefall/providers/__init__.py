@@ -34,6 +34,7 @@ VENDORS: dict[str, str] = {
     "qwen-colab": "colab",
     "google-colab": "colab",
     "colab-qwen": "colab",
+    "strata": "strata",
     "chatgpt": "chatgpt",
     "codex": "chatgpt",
     "fake": "fake",
@@ -65,7 +66,16 @@ def get_provider(spec: str, config: Config | None = None) -> Provider:
     if mod_name is None:
         raise ValueError(f"unknown provider vendor {vendor!r}; known: {', '.join(sorted(VENDORS))}")
     # chatgpt: = Codex's default model; colab: = the profile's or Qwen3.5 default.
-    if not model and vendor not in ("fake", "chatgpt", "codex", "colab", "qwen-colab", "google-colab", "colab-qwen"):
+    if not model and vendor not in (
+        "fake",
+        "chatgpt",
+        "codex",
+        "colab",
+        "qwen-colab",
+        "google-colab",
+        "colab-qwen",
+        "strata",
+    ):
         raise ValueError(f"provider spec {spec!r} needs a model, e.g. {vendor}:<model>")
     try:
         module = importlib.import_module(f"{__name__}.{mod_name}")

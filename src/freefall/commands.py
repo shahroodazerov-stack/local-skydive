@@ -714,6 +714,6 @@ def model_space(model: str) -> str:
     # 0-1000 grid (checked against a real Qwen3.5 model: Safari's Dock icon at
     # pixel 508,746 of 1280x800 came back as [397, 924]). Qwen2.5-VL uses pixels.
     name = model.rsplit("/", 1)[-1]
-    if re.match(r"qwen3-vl(?:$|[:-])", name) or re.match(r"qwen3\.\d", name):
+    if re.match(r"qwen3-vl(?:$|[:-])", name) or re.match(r"qwen(?:3\.\d|4\b|4[.-])", name):
         return NORM1000
     return NORM1000 if "gemini" in model else PIXELS

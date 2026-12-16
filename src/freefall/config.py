@@ -33,6 +33,8 @@ DEFAULT_KEY_ENVS: dict[str, list[str]] = {
     # Qwen in the user's own Google Colab runtime; the key is the random bearer
     # token that protects the tunnel. Never stored in config.
     "colab": ["FREEFALL_COLAB_API_KEY", "COLAB_API_KEY"],
+    # Strata (local Qwen MoE engine), only when its server has a key: `strata launch --show-key`.
+    "strata": ["FREEFALL_STRATA_API_KEY", "STRATA_API_KEY"],
     "deepgram": ["DEEPGRAM_API_KEY"],
     "typesafe": ["TYPESAFE_API_KEY"],
     "dashscope": ["DASHSCOPE_API_KEY"],
@@ -54,6 +56,8 @@ DEFAULT_BASE_URLS: dict[str, str] = {
     # Empty: the endpoint comes from `freefall colab connect` (~/.freefall/colab.json)
     # or FREEFALL_COLAB_BASE_URL / [base_urls] colab. No silent localhost default.
     "colab": "",
+    # Strata's own default address (`strata launch`).
+    "strata": "http://127.0.0.1:8080/v1",
     # Local Whisper server for speech-to-text (README: Voice that stays on your Mac). Loopback only:
     # audio/stt.py refuses any other host.
     "whisper-local": "http://127.0.0.1:8178/v1",
@@ -117,6 +121,7 @@ CWD_CONFIG_UNTRUSTED = frozenset(
         # Letting Qwen think in Colab multiplies first-command latency; a cloned
         # repo may not turn it on behind the user's back.
         "colab_think",
+        "strata_think",
     }
 )
 
@@ -265,6 +270,8 @@ class Config:
     # is off by default so the first command line arrives fast. True keeps the
     # model's thinking mode on (slower, sometimes better on hard tasks).
     colab_think: bool = False
+    # The same for Strata (provider "strata:"), which thinks at "high" unless told not to.
+    strata_think: bool = False
     # Gemini Link (src/freefall/gemini_link.py): the brain reads the Gemini
     # desktop app's conversation and starts tasks from "Freefall, <task>"
     # lines or Gemini's "FREEFALL: <task>" replies. macOS only; off by default.

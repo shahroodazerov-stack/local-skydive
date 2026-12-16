@@ -20,6 +20,7 @@ from typing import Any, Callable
 from .config import CONFIG_PATHS
 
 COLAB_PROVIDER = "colab:qwen3.5-35b-a3b"
+STRATA_PROVIDER = "strata:"
 
 _KEY_LINE = re.compile(r"^\s*([A-Za-z0-9_\-]+)\s*=")
 _TABLE_LINE = re.compile(r"^\s*\[")
@@ -104,6 +105,17 @@ def check_colab(out: Callable[[str], None]) -> bool:
     return _check("Colab Qwen", ok, detail, out)
 
 
+def check_strata(args: Any, out: Callable[[str], None]) -> bool:
+    from .config import load_config
+    from .strata_cmd import check
+
+    try:
+        cfg = load_config(Path(args.config).expanduser() if args.config else None)
+    except Exception as exc:
+        return _check("Strata", False, f"could not read the config back: {exc}", out)
+    return bool(check(cfg, out))
+
+
 def check_gemini(out: Callable[[str], None]) -> bool:
     if sys.platform != "darwin":
         return _check("Gemini Link", False, "reads the Gemini desktop app, so it runs on macOS only", out)
@@ -140,6 +152,8 @@ def cmd_setup(args: Any) -> int:
     values: dict[str, Any] = {}
     if args.planner == "colab":
         values["provider"] = COLAB_PROVIDER
+    elif args.planner == "strata":
+        values["provider"] = STRATA_PROVIDER
     elif args.planner:
         values["provider"] = args.planner
     if args.decider:
@@ -166,6 +180,8 @@ def cmd_setup(args: Any) -> int:
     ok = True
     if args.planner == "colab" or (values.get("provider", "").startswith("colab:")):
         ok = bool(check_colab(out)) and ok
+    if values.get("provider", "").startswith("strata:"):
+        ok = bool(check_strata(args, out)) and ok
     if values.get("gemini_link", False) or args.check_only:
         ok = bool(check_gemini(out)) and ok
     if values.get("gemini_link_listen", False):
@@ -195,7 +211,8 @@ def add_parser(sub: Any) -> Any:
     p.add_argument(
         "--planner",
         default="colab",
-        help="'colab' (Qwen3.5-35B-A3B in your Colab, default), any provider spec, or '' to keep the current one",
+        help="'colab' (Qwen3.5-35B-A3B in your Colab, default), 'strata' (Strata's local Qwen server), "
+        "any provider spec, or '' to keep the current one",
     )
     p.add_argument("--decider", default="local", help="safety decider (default local: no API key needed)")
     link = p.add_mutually_exclusive_group()
