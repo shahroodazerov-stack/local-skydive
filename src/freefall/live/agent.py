@@ -263,6 +263,9 @@ class LiveAgent:
         self.audio_q: asyncio.Queue[bytes | None] = asyncio.Queue(maxsize=500)
         self.act_lock = asyncio.Lock()
         self.last_act_t: float | None = None
+        # Wakes the frame pacer as soon as voice or a tool call makes the
+        # session busy, so a frame does not wait out the idle gap in slices.
+        self._wake_evt: asyncio.Event | None = None
         self.agent_text = ""
         self.user_text = ""
         self.closed = False
@@ -271,6 +274,7 @@ class LiveAgent:
     async def start(self) -> None:
         await self.backend.connect(LIVE_PROMPT, TOOLS)
         self.metrics.started_t = self.s.clock.now()
+        self._wake_evt = asyncio.Event()
         self.loops = [
             asyncio.create_task(self._events()),
             asyncio.create_task(self._frames()),
@@ -305,6 +309,31 @@ class LiveAgent:
         except asyncio.QueueFull:
             pass
 
+    def _wake_frames(self) -> None:
+        """Activity started: let the frame pacer recompute its gap now."""
+        evt = getattr(self, "_wake_evt", None)
+        if evt is not None:
+            evt.set()
+
+    async def _pace_wait(self, wait: float, *, clear: bool = True) -> bool:
+        """Sleep up to `wait` s; True when voice or a tool call woke us early.
+
+        The frame loop clears the event BEFORE it reads frame_gap(), then calls
+        this with clear=False: an activity event set between the gap calculation
+        and the wait is never thrown away, so the pacer cannot sleep through a
+        fresh wake-up."""
+        evt = getattr(self, "_wake_evt", None)
+        if evt is None:
+            await asyncio.sleep(wait)
+            return False
+        if clear:
+            evt.clear()
+        try:
+            await asyncio.wait_for(evt.wait(), wait)
+            return True
+        except TimeoutError:
+            return False
+
     # ------------------------------------------------------------------- pumps
     async def _audio(self) -> None:
         while True:
@@ -314,6 +343,7 @@ class LiveAgent:
             self.metrics.audio_s += len(pcm) / 2 / 24000
             if voiced(pcm):
                 self.last_voice_t = self.s.clock.now()
+                self._wake_frames()
             await self.backend.send_audio(pcm, 24000)
 
     def frame_gap(self) -> float:
@@ -336,9 +366,18 @@ class LiveAgent:
                 if f is not None and prev is not None and idle > self.keepalive_s:
                     await self.backend.send_frame(f)  # keeps the 120 s idle timer away
                 continue
-            # Wait out the gap, but wake early when the user starts talking.
-            while (wait := self.frame_gap() - (time.monotonic() - last_sent)) > 0:
-                await asyncio.sleep(min(wait, 0.1))
+            # Wait out the gap, but wake early when voice or a tool call starts.
+            # Clear first, then read the gap: activity in between stays visible
+            # as an already-set event and returns from the wait at once.
+            while True:
+                evt = getattr(self, "_wake_evt", None)
+                if evt is not None:
+                    evt.clear()
+                wait = self.frame_gap() - (time.monotonic() - last_sent)
+                if wait <= 0:
+                    break
+                if await self._pace_wait(wait, clear=False):
+                    continue
             f = ring.newest()
             last_seq = f.seq
             try:
@@ -387,6 +426,8 @@ class LiveAgent:
     async def _on_event(self, ev: LiveEvent) -> None:
         s = self.s
         if ev.kind == "tool_call":
+            self.last_tool_t = s.clock.now()
+            self._wake_frames()
             t = asyncio.create_task(self._tool(ev))
             self.tasks.add(t)
             if ev.call_id:
@@ -422,6 +463,10 @@ class LiveAgent:
             self.trace.append({"t": round(s.clock.now(), 3), "vad": "start" if ev.active else "end"})
             if ev.active:
                 self.user_text = ""
+                # Server VAD can hear speech before a locally voiced chunk does;
+                # switch to the active frame rate at once.
+                self.last_voice_t = s.clock.now()
+                self._wake_frames()
             await s.emit("live.activity", who="user", active=ev.active)
         elif ev.kind == "interrupted":
             # Discard the partial reply before either turn_complete or the next reply arrives.

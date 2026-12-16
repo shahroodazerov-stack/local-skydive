@@ -72,6 +72,10 @@ def _key_vendor(spec: str) -> str | None:
         "lmstudio",
         "vllm",
         "openai-compatible",
+        "colab",
+        "qwen-colab",
+        "google-colab",
+        "colab-qwen",
         "whisper-local",
         "chatgpt",
         "codex",
@@ -289,6 +293,7 @@ APP_PROVIDERS = {
     "vercel": "vercel",
     "vercel ai gateway": "vercel",
     "local": "ollama",
+    "colab (qwen)": "colab",
     "demo": "fake",
 }
 # Set by Freefall.app on the brain it starts: the key env var names it supplied
@@ -638,6 +643,22 @@ def cmd_doctor(args) -> int:
     local = asyncio.run(_local_servers(cfg))
     for vendor, status in local:
         print(f"  {vendor:<18} {status}")
+    colab_ready: bool | None = None
+    try:
+        from .colab.provision import colab_status
+
+        colab_state = colab_status(timeout=1.5)
+    except Exception:
+        colab_state = None
+    print("\nGoogle Colab (Qwen):")
+    if colab_state is None:
+        print("  status unknown")
+    elif colab_state.get("configured"):
+        colab_ready = bool(colab_state.get("reachable"))
+        label = "reachable" if colab_ready else "NOT reachable"
+        print(f"  {colab_state.get('base_url')} ({colab_state.get('model')}): {label} - {colab_state.get('detail')}")
+    else:
+        print("  not configured (freefall colab start, or freefall colab connect --url ... --api-key ...)")
     print(f"\nConfigured: provider={cfg.provider} decider={cfg.decider} stt={cfg.stt}")
     selection = (None, None) if sys.platform == "win32" else app_selection()
     for line in selected_key_report(cfg, *selection):
@@ -671,6 +692,12 @@ def cmd_doctor(args) -> int:
     if "signed in with ChatGPT" in plan_line:
         up.add("chatgpt")  # the user's ChatGPT plan is a usable model with no key
     fixes = doctor_fixes(perms, keys, up, cfg, _host_app(), selection)
+    if split_spec(cfg.provider)[0] in ("colab", "qwen-colab", "google-colab", "colab-qwen") and colab_ready is not True:
+        fixes.append(
+            "The configured model uses Google Colab, but no reachable Qwen runtime is saved. Run "
+            "`freefall colab start` (via Colab MCP), or `freefall colab connect --url <url> --api-key <key>`, "
+            "then check `freefall colab status`."
+        )
     if failed_pings:
         fixes.append(f"Check the ping results above for {', '.join(failed_pings)}. Verify the model name and access.")
     if point_fix:
@@ -1321,10 +1348,25 @@ def build_parser() -> argparse.ArgumentParser:
     speech.set_defaults(func=cmd_speech_model)
     mcp = sub.add_parser("mcp", help="expose local brain tools over stdio or HTTP")
     mcp.add_argument("--http", metavar="127.0.0.1:8766")
+    mcp.add_argument(
+        "--oauth", action="store_true", help="with --http: protect /mcp with OAuth 2.1 (use gemini-bridge for Gemini)"
+    )
+    mcp.add_argument("--public-url", default="", help="with --oauth: public HTTPS URL that reaches this server")
+    mcp.add_argument("--pin", default="", help="with --oauth: pairing PIN for the consent page (6+ characters)")
+    mcp.add_argument("--state-path", default=None, help="with --oauth: where clients and token hashes are saved")
     mcp.set_defaults(func=cmd_mcp)
     from .update import add_parser as add_update_parser
 
     add_update_parser(sub)  # freefall update check|download (design: src/freefall/update.py)
+    from .colab import add_parser as add_colab_parser
+
+    add_colab_parser(sub)  # freefall colab status|connect|notebook|start|stop|doctor
+    from .gemini_bridge import add_parser as add_gemini_bridge_parser
+
+    add_gemini_bridge_parser(sub)  # freefall gemini-bridge (public HTTPS OAuth MCP bridge)
+    from .gemini_desktop import add_parser as add_gemini_app_parser
+
+    add_gemini_app_parser(sub)  # freefall gemini-app status|guide
 
     notes = sub.add_parser("notes", help="per-app notes: instructions the model follows in one app only")
     notes.add_argument("--config", help="TOML config path")
@@ -1637,7 +1679,23 @@ def cmd_speech_model(args):
 def cmd_mcp(args):
     from .mcp import run
 
+    if getattr(args, "oauth", False):
+        if not args.http:
+            print("error: --oauth needs --http 127.0.0.1:8766 (or use: freefall gemini-bridge)", file=sys.stderr)
+            return 2
+        if not args.pin:
+            print("error: --oauth needs --pin (or use: freefall gemini-bridge, which makes a PIN)", file=sys.stderr)
+            return 2
+        run(
+            args.http,
+            oauth=True,
+            public_url=args.public_url,
+            pin=args.pin,
+            state_path=args.state_path,
+        )
+        return 0
     run(args.http)
+    return 0
 
 
 def main(argv: list[str] | None = None) -> int:

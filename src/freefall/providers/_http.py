@@ -34,10 +34,14 @@ def client(base_url: str = "") -> httpx.AsyncClient:
     entry = _clients.get(base_url)
     if entry is None or entry[0] is not loop or entry[1].is_closed:
         # Match doctor: a local model should not require NO_PROXY to be reachable.
+        # httpx drops idle connections after 5 s; a planning loop's gap between
+        # requests is often longer, which forced a new TLS handshake each turn.
+        # Keep idle sockets (and their TLS session) for two minutes instead.
         c = httpx.AsyncClient(
             timeout=DEFAULT_TIMEOUT,
             headers={"user-agent": USER_AGENT},
             trust_env=not _is_loopback(httpx.URL(base_url).host),
+            limits=httpx.Limits(keepalive_expiry=120.0),
         )
         _clients[base_url] = (loop, c)
     else:

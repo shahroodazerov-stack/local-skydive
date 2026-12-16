@@ -30,6 +30,9 @@ DEFAULT_KEY_ENVS: dict[str, list[str]] = {
     "deepseek": ["DEEPSEEK_API_KEY"],
     "vercel": ["AI_GATEWAY_API_KEY"],
     "openai-compatible": ["OPENAI_COMPATIBLE_API_KEY"],
+    # Qwen in the user's own Google Colab runtime; the key is the random bearer
+    # token that protects the tunnel. Never stored in config.
+    "colab": ["FREEFALL_COLAB_API_KEY", "COLAB_API_KEY"],
     "deepgram": ["DEEPGRAM_API_KEY"],
     "typesafe": ["TYPESAFE_API_KEY"],
     "dashscope": ["DASHSCOPE_API_KEY"],
@@ -48,6 +51,9 @@ DEFAULT_BASE_URLS: dict[str, str] = {
     "lmstudio": "http://localhost:1234/v1",
     "vllm": "http://localhost:8000/v1",
     "openai-compatible": "http://localhost:8000/v1",
+    # Empty: the endpoint comes from `freefall colab connect` (~/.freefall/colab.json)
+    # or FREEFALL_COLAB_BASE_URL / [base_urls] colab. No silent localhost default.
+    "colab": "",
     # Local Whisper server for speech-to-text (README: Voice that stays on your Mac). Loopback only:
     # audio/stt.py refuses any other host.
     "whisper-local": "http://127.0.0.1:8178/v1",
@@ -108,6 +114,9 @@ CWD_CONFIG_UNTRUSTED = frozenset(
         # Sent as-is to OpenAI-compatible servers: on a paid endpoint a higher
         # effort bills more reasoning tokens, so a cloned repo may not raise it.
         "reasoning_effort",
+        # Letting Qwen think in Colab multiplies first-command latency; a cloned
+        # repo may not turn it on behind the user's back.
+        "colab_think",
     }
 )
 
@@ -252,6 +261,10 @@ class Config:
     # "none" to turn thinking off on a server that thinks by default. "" =
     # not sent. OpenRouter, DeepSeek and Vercel never send it.
     reasoning_effort: str = ""
+    # Qwen3.5 in the user's Google Colab runtime (provider "colab:"): thinking
+    # is off by default so the first command line arrives fast. True keeps the
+    # model's thinking mode on (slower, sometimes better on hard tasks).
+    colab_think: bool = False
 
     # storage
     runs_dir: str = "runs"

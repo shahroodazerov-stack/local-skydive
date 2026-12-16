@@ -308,6 +308,9 @@ class Brain:
         self.task_from_partial = False
         self._done_summary: str | None = None
         self._last_dispatch_t: float | None = None
+        # The last real action's dispatch time, kept after settle so _replan_watch
+        # still ignores screen changes that are the tail of our own action.
+        self._last_action_t: float | None = None
         self._last_posted_client_t: float | None = None  # the client's own clock (ack `at`)
         self._last_mutating_cmd: Command | None = None
         self._changes_at_mutation: int | None = None  # the ring's change count before that command
@@ -1004,12 +1007,14 @@ class Brain:
             self._held_at = hold_at if cmd.verb == "hold" else None
         elif cmd.verb == "release" and cmd.args.get("key") == "all" and res.error is None:
             self._held_at = None
-        if cmd.verb in MUTATING:
+        if cmd.verb in MUTATING and res.error is None:
+            # Only a command that really ran can change the screen; a failed
+            # one must not make the next settle wait out its full timeout.
             self._last_dispatch_t = timing.dispatched_t
+            self._last_action_t = timing.dispatched_t
             self._last_posted_client_t = res.posted_client_t
-            if res.error is None:
-                self._last_mutating_cmd, self._changes_at_mutation = cmd, changes0
-                self._seq_at_mutation = seq0
+            self._last_mutating_cmd, self._changes_at_mutation = cmd, changes0
+            self._seq_at_mutation = seq0
         status = "ok" if res.error is None else f"error: {res.error}"
         if self.cfg.dry_run and res.events:
             status = "ok, simulated"
@@ -1466,7 +1471,7 @@ class Brain:
             f = self.ring.newest()
             if f is None or not f.changed or f.t <= request_t or f.seq <= checked_seq:
                 continue
-            if self._last_dispatch_t is not None and f.t - self._last_dispatch_t < 1.0:
+            if self._last_action_t is not None and f.t - self._last_action_t < 1.0:
                 continue
             checked_seq = f.seq
             if self._small_change(f, base):
@@ -1500,6 +1505,15 @@ class Brain:
             return False
         return rect[2] * rect[3] < self.cfg.replan_min_area * f.width * f.height
 
+    def _clear_settle_watch(self) -> None:
+        """Forget the action this settle watched: later turns must not wait
+        again for a screen reaction to an action that was already settled."""
+        self._last_dispatch_t = None
+        self._last_posted_client_t = None
+        self._last_mutating_cmd = None
+        self._changes_at_mutation = None
+        self._seq_at_mutation = None
+
     async def _settle(self) -> bool:
         """Wait (bounded) until the screen shows a reaction to our last action.
         True when a click or a Return since the last settle changed nothing on
@@ -1508,9 +1522,16 @@ class Brain:
 
         A client's frame can reach the brain before the action's
         acknowledgement; when the client says when it posted the input and
-        when each frame was captured, that frame counts (ring.shows_after)."""
+        when each frame was captured, that frame counts (ring.shows_after).
+        Each action is watched once: after it settles (or the run stops or
+        the user interrupts), later turns with no action return at once."""
         no_change = False
-        if not self.cfg.dry_run and self._last_dispatch_t is not None:
+        if self._last_dispatch_t is None:
+            return False
+        if self.cfg.dry_run or self._stopping() or self.killswitch.stopped or self.interrupted.is_set():
+            self._clear_settle_watch()
+            return False
+        try:
             client_t = self._last_posted_client_t
             changed = await self.ring.wait_change_after(
                 self._last_dispatch_t, self.cfg.app_response_timeout_s, client_t=client_t
@@ -1531,7 +1552,8 @@ class Brain:
                         f"No visible screen change after {cmd.as_written}. "
                         "Verify the target position or try a different control."
                     )
-            self._last_mutating_cmd = None
+        finally:
+            self._clear_settle_watch()
         return no_change
 
     def _moved_since_mutation(self, client_t: float | None) -> bool:

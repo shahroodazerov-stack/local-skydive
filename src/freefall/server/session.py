@@ -42,9 +42,21 @@ HEADER = struct.Struct(">BdI")
 ACTION_TIMES_KEPT = 200
 MODES = {"dry-run", "background", "drive", "guide"}
 GUIDE_HISTORY = 6  # earlier question/answer pairs a Guide follow-up sees
-# Planners with a local process to start before the first request (Codex's
-# app-server). HTTP providers already reuse one pooled connection.
-WARM_VENDORS = {"chatgpt", "codex"}
+# Planners that can get ready while the user is still speaking: Codex starts
+# its local app-server, and local/Colab-compatible HTTP planners warm their
+# pooled connection and TLS session (providers without warm() are skipped).
+WARM_VENDORS = {
+    "chatgpt",
+    "codex",
+    "ollama",
+    "lmstudio",
+    "vllm",
+    "openai-compatible",
+    "colab",
+    "qwen-colab",
+    "google-colab",
+    "colab-qwen",
+}
 TASK_HISTORY = 6  # earlier requests and how they ended, for follow-ups ("that game", "under that")
 HISTORY_TTL_S = 30 * 60  # an earlier task is context for half an hour
 MAX_MEMORY_CHARS = 2000
@@ -245,6 +257,7 @@ class Session:
         self.capture = None
         self.transcription = None
         self.warming = None  # the chosen provider getting ready (warm_provider)
+        self._warmed: tuple[str, object] | None = None  # (spec, provider) reused for tasks in this session
         self.display = 0
         self.live = None
         # Set from session.create: the app the client aims input at, if any.
@@ -414,11 +427,23 @@ class Session:
     async def warm_provider(self):
         """Get the configured planner ready while the user is still speaking:
         for Codex, start its app-server now (shared, so a request that comes
-        first waits for this start instead of a second one). Only that local
-        process starts; nothing about the screen is sent. Any failure is left
-        for the first request to report, as before."""
+        first waits for this start instead of a second one). For local and
+        Colab-compatible HTTP planners, warm the pooled connection/TLS now.
+        Only the selected planner starts; nothing about the screen is sent.
+        The warmed planner instance is reused for tasks in this session (an
+        HTTP provider's pool is shared anyway, and Colab keeps any payload
+        fallback it learned). Any failure is left for the first request to
+        report, as before."""
+        spec = self.cfg.provider
         try:
-            await get_provider(self.cfg.provider, self.cfg).warm()
+            planner = get_provider(spec, self.cfg)
+            warm = getattr(planner, "warm", None)
+            if not callable(warm):
+                return
+            # Keep it before awaiting: a task that starts while warm-up runs
+            # uses this instance, and an HTTP provider's pool is shared anyway.
+            self._warmed = (spec, planner)
+            await warm()
         except asyncio.CancelledError:
             raise
         except Exception as exc:
@@ -781,8 +806,14 @@ class Session:
         sink = WireSink(self, scripted=planning and scripted(provider or cfg.provider))
         sink.held.keys = list(self.state.get("held", []))
         guide = self.mode == "guide"
+        if model is not None:
+            planner = model
+        elif provider is None and self._warmed is not None and self._warmed[0] == cfg.provider:
+            planner = self._warmed[1]
+        else:
+            planner = get_provider(provider or cfg.provider, cfg)
         b = SessionBrain(
-            provider=model or get_provider(provider or cfg.provider, cfg),
+            provider=planner,
             decider=decision,
             ring=self.ring,
             executor=sink,

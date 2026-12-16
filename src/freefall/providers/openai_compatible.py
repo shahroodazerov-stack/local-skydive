@@ -6,9 +6,12 @@ from __future__ import annotations
 from typing import AsyncIterator, Sequence
 from urllib.parse import urlsplit
 
+import httpx
+
 from ..commands import model_space
 from ..config import _is_loopback
 from ..redact import redact
+from . import _http
 from ._http import sse_json
 from .base import Frame, Message, ProviderError, StreamTiming, ToolSpec
 
@@ -82,6 +85,29 @@ class OpenAICompatibleProvider:
         elif self.reasoning_effort:
             p["reasoning_effort"] = self.reasoning_effort
         return p
+
+    async def warm(self) -> None:
+        """Open the pooled connection before the first real turn.
+
+        GET /models sends no prompt, no screen frame and generates no tokens.
+        For a hosted endpoint this completes DNS, TCP and TLS while the user is
+        still speaking, so the first planning request does not pay for them.
+        """
+        if not self.base_url:
+            return
+        try:
+            resp = await _http.client(self.base_url).get(
+                f"{self.base_url}/models",
+                headers=self.headers(),
+                timeout=2.0,
+                follow_redirects=False,
+            )
+        except httpx.HTTPError as exc:
+            host = httpx.URL(self.base_url).host or self.vendor
+            raise ProviderError(f"could not reach {self.vendor} at {host} ({type(exc).__name__})") from None
+        if resp.status_code >= 400:
+            host = httpx.URL(self.base_url).host or self.vendor
+            raise ProviderError(f"HTTP {resp.status_code} from {self.vendor} at {host}/models")
 
     async def stream(
         self,

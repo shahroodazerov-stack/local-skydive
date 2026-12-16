@@ -10,11 +10,12 @@ enum KeyCheckPhase: Equatable {
 
 /// Step 1, Agent: accounts already signed in on this Mac first ("Use
 /// ChatGPT"), then Configure manually (a key into the login Keychain,
-/// checked before it is saved, or Ollama on this Mac), then the Demo model.
+/// checked before it is saved, Ollama on this Mac, or Qwen in a Google Colab
+/// runtime), then the Demo model.
 extension OnboardingView {
     static let manualProviders: [(value: String, title: String)] = [
         ("OpenAI", "OpenAI"), ("Anthropic", "Anthropic"), ("Gemini", "Gemini"),
-        ("OpenRouter", "OpenRouter"), ("Local", "Ollama"),
+        ("OpenRouter", "OpenRouter"), ("Local", "Ollama"), ("Colab (Qwen)", "Colab (Qwen)"),
     ]
 
     var chosen: BrainLaunch.Provider { BrainLaunch.provider(named: state.provider) }
@@ -184,6 +185,11 @@ extension OnboardingView {
                     if Self.manualProviders.contains(where: { $0.value == state.provider }) {
                         if state.provider == "Local" {
                             Text("Ollama on this Mac. No key, no cloud. Install Ollama and pull the model once; Freefall never downloads it for you.")
+                                .font(.callout).foregroundStyle(OB.ink2).fixedSize(horizontal: false, vertical: true)
+                        } else if state.provider == "Colab (Qwen)" {
+                            Text("Qwen3.5-35B-A3B runs in your own Google Colab runtime. Set it up once in Terminal with "
+                                 + "freefall colab start (or freefall colab connect --url ... --api-key ...), then keep that runtime "
+                                 + "running. No API key is saved in Freefall for this provider.")
                                 .font(.callout).foregroundStyle(OB.ink2).fixedSize(horizontal: false, vertical: true)
                         } else {
                             keyRow

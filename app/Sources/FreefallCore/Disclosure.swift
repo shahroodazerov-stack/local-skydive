@@ -15,6 +15,8 @@ public enum Disclosure {
         case "gemini", "gemini-live", "gemini-computer-use": return "Google"
         case "deepseek": return "DeepSeek"
         case "dashscope", "qwen", "qwen-omni": return "Alibaba Cloud"
+        // Qwen running in the user's own Google Colab runtime: frames leave this Mac for that runtime.
+        case "colab", "qwen-colab", "google-colab", "colab-qwen": return "Google Colab (your runtime)"
         default: return nil
         }
     }

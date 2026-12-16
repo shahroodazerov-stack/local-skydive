@@ -15,6 +15,7 @@ from __future__ import annotations
 import asyncio
 import re
 import time
+from collections import OrderedDict
 from dataclasses import dataclass
 from typing import Any, Awaitable, Callable
 
@@ -190,6 +191,13 @@ def match_ax(target: str, candidates: list[dict], threshold: float = 0.5) -> tup
     return group[i], best
 
 
+GROUNDER_CACHE_MAX = 64
+
+
+def _norm_target(target: str) -> str:
+    return " ".join(target.lower().split())
+
+
 class ProviderGrounder:
     """Ask a vision model for one `click X Y` line on the newest frame.
 
@@ -197,6 +205,11 @@ class ProviderGrounder:
     a 0-999 grid, mapped back to frame pixels by the adapter), any provider
     that takes images, and local servers (MLX via `mlx_vlm.server` or LM
     Studio) through `openai-compatible:` / `lmstudio:` specs.
+
+    Successful points are cached per target and exact frame (sequence, time,
+    size), so a click followed by another line on the same target/screen does
+    not pay for a second grounding call. Concurrent identical lookups share
+    one model call. Misses are never cached.
     """
 
     def __init__(self, spec: str, config):
@@ -208,8 +221,69 @@ class ProviderGrounder:
         self.calls = 0
         self.input_tokens = 0
         self.output_tokens = 0
+        self._cache: OrderedDict[tuple[str, int, float, int, int], tuple[int, int]] = OrderedDict()
+        self._inflight: dict[tuple[str, int, float, int, int], asyncio.Task] = {}
+        self._inflight_waiters: dict[tuple[str, int, float, int, int], int] = {}
+
+    def _cache_state(self) -> None:
+        # Tests build the grounder with __new__ to stub the provider.
+        if not hasattr(self, "_cache"):
+            self._cache = OrderedDict()
+            self._inflight = {}
+            self._inflight_waiters = {}
+
+    @staticmethod
+    def _key(target: str, frame: Frame) -> tuple[str, int, float, int, int]:
+        return (_norm_target(target), frame.seq, float(frame.t), frame.width, frame.height)
+
+    def cached(self, target: str, frame: Frame) -> tuple[int, int] | None:
+        """The last successful point for this exact target and frame, if any."""
+        self._cache_state()
+        key = self._key(target, frame)
+        pt = self._cache.get(key)
+        if pt is not None:
+            self._cache.move_to_end(key)
+        return pt
 
     async def locate(self, target: str, frame: Frame) -> tuple[int, int] | None:
+        self._cache_state()
+        key = self._key(target, frame)
+        pt = self._cache.get(key)
+        if pt is not None:
+            self._cache.move_to_end(key)
+            return pt
+        task = self._inflight.get(key)
+        if task is None or task.done():
+            task = asyncio.create_task(self._locate_uncached(target, frame, key))
+            self._inflight[key] = task
+            self._inflight_waiters[key] = 0
+
+            def done(t: asyncio.Task, k=key) -> None:
+                if self._inflight.get(k) is t:
+                    self._inflight.pop(k, None)
+                    self._inflight_waiters.pop(k, None)
+                if not t.cancelled():
+                    t.exception()  # mark retrieved; waiters still receive it
+
+            task.add_done_callback(done)
+        self._inflight_waiters[key] = self._inflight_waiters.get(key, 0) + 1
+        # Shield: a cancelled caller must not cancel a lookup another caller
+        # shares. When the last waiter leaves, cancel the lookup so a timed-out
+        # or stopped task does not keep a model request running in the background.
+        try:
+            return await asyncio.shield(task)
+        finally:
+            if self._inflight.get(key) is task:
+                waiters = self._inflight_waiters.get(key, 1) - 1
+                if waiters > 0:
+                    self._inflight_waiters[key] = waiters
+                else:
+                    self._inflight.pop(key, None)
+                    self._inflight_waiters.pop(key, None)
+                    if not task.done():
+                        task.cancel()
+
+    async def _locate_uncached(self, target: str, frame: Frame, key: tuple) -> tuple[int, int] | None:
         from ..commands import GRID, NORM1000, coordinate_space, grid_to_frame
 
         grid = coordinate_space(self.provider) == NORM1000  # e.g. Gemini models point on a 0-1000 grid
@@ -227,12 +301,12 @@ class ProviderGrounder:
             Message("user", prompt),
         ]
         text = ""
-        self.calls += 1
+        self.calls = getattr(self, "calls", 0) + 1
         async for chunk in self.provider.stream(msgs, images=[frame], max_tokens=200):
             text += chunk
         t = getattr(self.provider, "timing", None)
-        self.input_tokens += getattr(t, "input_tokens", 0) or 0
-        self.output_tokens += getattr(t, "output_tokens", 0) or 0
+        self.input_tokens = getattr(self, "input_tokens", 0) + (getattr(t, "input_tokens", 0) or 0)
+        self.output_tokens = getattr(self, "output_tokens", 0) + (getattr(t, "output_tokens", 0) or 0)
         for line in text.splitlines():
             if grid:
                 p = parse_line(line, width=GRID + 1, height=GRID + 1)
@@ -240,7 +314,12 @@ class ProviderGrounder:
             else:
                 p = parse_line(line, width=frame.width, height=frame.height)
             if isinstance(p, Command) and p.verb in POINTER and "x" in p.args:
-                return int(p.args["x"]), int(p.args["y"])
+                pt = (int(p.args["x"]), int(p.args["y"]))
+                self._cache[key] = pt
+                self._cache.move_to_end(key)
+                while len(self._cache) > GROUNDER_CACHE_MAX:
+                    self._cache.popitem(last=False)
+                return pt
         return None
 
 
@@ -328,10 +407,24 @@ class Resolver:
 
     async def find(self, target: str, *, wait_s: float = 1.5) -> Found | None:
         """AX first (retrying briefly: the element may be about to appear),
-        then the grounder."""
+        then the grounder. A target the grounder already found on this exact
+        frame skips the AX retry wait, the chooser and the model call."""
         t0 = time.perf_counter()
         deadline = t0 + wait_s
         cands: list[dict] | None = None
+
+        def cached_point(frame: Frame | None) -> tuple[int, int] | None:
+            if self.grounder is None or frame is None:
+                return None
+            cached = getattr(self.grounder, "cached", None)
+            if not callable(cached):
+                return None
+            try:
+                return cached(target, frame)
+            except Exception:
+                return None
+
+        grounded = cached_point(self.frame()) if self.grounder is not None else None
         while self.ax_query is not None:
             # A table can arrive while the client is answering ax.query.
             previous = self.elements.latest if self.elements is not None else None
@@ -343,10 +436,28 @@ class Resolver:
                 c, s = m
                 self.stats["ax"] += 1
                 return self._found(c, "ax", t0, s)
+            # Re-check against the newest frame: one that arrived while AX
+            # answered makes an older cached point stale.
+            if self.grounder is not None:
+                grounded = cached_point(self.frame())
+                if grounded is not None:
+                    break  # this frame's point is already known: do not wait for a late AX table
             remaining = deadline - time.perf_counter()
             if remaining <= 0:
                 break
             await self._wait_for_retry(target, previous, min(AX_POLL_S, remaining))
+        if self.grounder is not None:
+            grounded = cached_point(self.frame())
+        if grounded is not None and self.grounder is not None:
+            self.stats["grounder"] += 1
+            return Found(
+                grounded[0],
+                grounded[1],
+                target,
+                f"grounder:{self.grounder.name}",
+                (time.perf_counter() - t0) * 1000,
+                0.7,
+            )
         if cands and self.chooser is not None:
             c = await self._choose(target, cands)
             if c is not None:
