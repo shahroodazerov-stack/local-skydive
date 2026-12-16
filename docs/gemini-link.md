@@ -54,7 +54,22 @@ Rules that keep it predictable:
 
 ## Voice mode
 
-Gemini Link works from the text Gemini shows. In typed chat and in voice conversations whose transcript appears in the window, both your words and Gemini's `FREEFALL:` lines are visible and work. If your version of the Gemini app shows no transcript during a voice session, the lines appear once the conversation is saved to the chat; for instant voice control in that case use Freefall's own push to talk (on-device speech-to-text with `freefall setup --local-voice`), which drives the same planner.
+Gemini Link reads the text Gemini shows. In typed chat, and in voice conversations whose transcript appears in the window, your words and Gemini's `FREEFALL:` lines are both visible and both work.
+
+Some versions of the Gemini app show no transcript during a voice session. For those, turn on **listening**: Gemini Link then also hears "Freefall, ..." on the Mac's microphone while you talk to Gemini. macOS lets Gemini and Freefall use the microphone at the same time.
+
+```bash
+freefall speech-model install parakeet:v3   # once: an on-device speech model (about 0.6 GB)
+freefall setup --listen                     # gemini_link_listen = true, then checks it
+```
+
+How it behaves:
+
+- **Only wake-word sentences count.** Each thing you say is transcribed on the Mac and dropped unless it starts with a wake word. "Freefall, open Safari" starts a task, and "Freefall, stop" stops one at once.
+- **Nothing leaves the Mac.** The listener hears everything said near the Mac, so it refuses any speech-to-text that runs in the cloud. It uses `gemini_link_stt`, or your `stt` if that runs on this Mac, or else `parakeet:v3`. Any on-device model works: `parakeet:v3`, `canary:180m-flash`, `whisper:small`, `whisper:turbo` or a loopback `whisper-local` server.
+- **One request runs once.** When the same request is also seen in Gemini's window, or Gemini reads it back aloud through the speakers, the duplicate is dropped.
+- **It is fast.** It waits only for you to stop talking (about half a second) plus the transcription, not for Gemini's window to settle.
+- **It needs the Microphone permission** for the process that runs Freefall: the Freefall app (which already asks for it for push to talk), or your terminal for `freefall gemini-link --listen`. It needs neither Accessibility nor Screen Recording, so it starts even while the screen reader is still waiting for them.
 
 ## How it reads Gemini
 
@@ -71,6 +86,8 @@ Gemini Link works from the text Gemini shows. In typed chat and in voice convers
 | `gemini_link_source` | `--source` | `auto` | `auto`, `ax` or `ocr` |
 | `gemini_link_wake` | `--wake` | `freefall, free fall, skydive, sky dive` | comma-separated wake words |
 | `gemini_link_refocus` | `--no-refocus` | `true` | bring back the app you were using before each task |
+| `gemini_link_listen` | `--listen` | `false` | also hear "Freefall, ..." on the microphone (voice mode without a transcript) |
+| `gemini_link_stt` | `--stt` | `""` | on-device speech model for listening; `""` = `stt` if it runs on this Mac, else `parakeet:v3` |
 | | `--settle` | `0.8` | seconds a line must hold still |
 | | `--poll` | `0.35` | seconds between reads (slower automatically for huge chats) |
 | | `--mode`, `--provider`, `--decider` | the session's | per-task overrides for the CLI link |
@@ -87,6 +104,8 @@ Every setting also works as an environment variable, e.g. `FREEFALL_GEMINI_LINK=
 | `check` reads 0 text blocks | Open a chat window (not just the menu bar). If AX still reads nothing, allow Screen Recording so OCR can work, or try `--source ocr`. |
 | Gemini explains how to do it instead of replying `FREEFALL:` | Run `freefall gemini-link prime` again in that chat, or save the text in Saved info. Or start your message with "Freefall," and skip Gemini's reply entirely. |
 | A task does not start | `Gemini Link: could not start ...` in the brain log says why: usually the app is not connected, or the mode does not allow acting. Try `--print-only` to see what is parsed. |
+| `Gemini Link is not listening: ... not downloaded` | Run `freefall speech-model install parakeet:v3` (or set `gemini_link_stt` to a model you have), then restart. |
+| Listening hears nothing | Allow the Freefall app (or your terminal) under System Settings > Privacy & Security > Microphone. `freefall gemini-link --listen --print-only` prints each task it hears. |
 | Tasks start twice | Possible only if the exact same line appears twice in the chat; that is treated as a repeated command. |
 
 ## Why Gemini routes the task and Qwen does the clicking
@@ -95,4 +114,4 @@ Gemini Link uses Gemini for what the Mac app is good at, and what your Gemini pl
 
 ## Privacy
 
-Gemini Link reads the visible Gemini conversation on your Mac to find task lines. The text is not stored or sent anywhere by the link; only the task text is passed to Freefall's own brain, which then plans with your configured planner (for Colab Qwen: screen frames go to your Colab runtime). What you tell Gemini goes to Google under your account, as always.
+Gemini Link reads the visible Gemini conversation on your Mac to find task lines. With listening on, it also transcribes what the microphone hears with a speech model on the Mac and drops every sentence that does not start with a wake word; the audio is never stored or sent. The text is not stored or sent anywhere by the link; only the task text is passed to Freefall's own brain, which then plans with your configured planner (for Colab Qwen: screen frames go to your Colab runtime). What you tell Gemini goes to Google under your account, as always.

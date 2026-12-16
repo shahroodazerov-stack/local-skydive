@@ -606,6 +606,14 @@ def _port_open(host: str, port: int) -> bool:
 def gemini_link_line(cfg) -> str:
     """One doctor line about Gemini Link; never raises."""
     state = "on" if getattr(cfg, "gemini_link", False) else "off (freefall setup, or gemini_link = true)"
+    if getattr(cfg, "gemini_link", False) and getattr(cfg, "gemini_link_listen", False):
+        try:
+            from .gemini_link import listen_stt
+
+            spec, why = listen_stt(cfg)
+            state += f", listening with {spec}" if why is None else f", not listening: {why}"
+        except Exception as exc:
+            state += f", listening check failed ({type(exc).__name__})"
     if sys.platform != "darwin":
         return f"{state}; macOS only"
     try:

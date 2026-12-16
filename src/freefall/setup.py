@@ -126,6 +126,15 @@ def check_gemini(out: Callable[[str], None]) -> bool:
     return _check("Gemini Link", False, f"Gemini app found but cannot be read: {ax}; OCR: {ocr}", out)
 
 
+def check_listen(cfg: Any, out: Callable[[str], None]) -> bool:
+    from .gemini_link import listen_stt
+
+    spec, why = listen_stt(cfg)
+    if why is not None:
+        return _check("Listening", False, why, out)
+    return _check("Listening", True, f'hears "Freefall, ..." on the microphone with {spec}, on this Mac', out)
+
+
 def cmd_setup(args: Any) -> int:
     out = print
     values: dict[str, Any] = {}
@@ -141,6 +150,8 @@ def cmd_setup(args: Any) -> int:
         values["gemini_link_wake"] = args.wake
     if args.local_voice:
         values["stt"] = "parakeet:v3"
+    if args.listen:
+        values["gemini_link_listen"] = True
     if values and not args.check_only:
         try:
             path = write_settings(values, Path(args.config).expanduser() if args.config else None)
@@ -157,6 +168,15 @@ def cmd_setup(args: Any) -> int:
         ok = bool(check_colab(out)) and ok
     if values.get("gemini_link", False) or args.check_only:
         ok = bool(check_gemini(out)) and ok
+    if values.get("gemini_link_listen", False):
+        from .config import load_config
+
+        try:
+            cfg = load_config(Path(args.config).expanduser() if args.config else None)
+        except Exception as exc:
+            out(f"error: could not read the config back: {exc}")
+            return 1
+        ok = bool(check_listen(cfg, out)) and ok
     out("")
     out("Next:")
     out("  1. Restart the Freefall app (or run `freefall serve`) so the brain reads the new settings.")
@@ -183,6 +203,11 @@ def add_parser(sub: Any) -> Any:
     link.add_argument("--no-gemini-link", dest="gemini_link", action="store_false")
     p.add_argument("--wake", default="", help="comma-separated wake words for Gemini Link")
     p.add_argument("--local-voice", action="store_true", help="also use on-device speech-to-text (parakeet:v3)")
+    p.add_argument(
+        "--listen",
+        action="store_true",
+        help='Gemini Link also hears "Freefall, ..." on the microphone (for Gemini voice mode; on-device speech model)',
+    )
     p.add_argument("--config", default="", help="config file to write (default ~/.config/freefall/config.toml)")
     p.add_argument("--check-only", action="store_true", help="only run the checks; change nothing")
     p.set_defaults(func=cmd_setup)

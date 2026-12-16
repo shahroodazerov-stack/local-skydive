@@ -272,6 +272,8 @@ class Config:
     gemini_link_source: str = "auto"  # auto | ax | ocr
     gemini_link_wake: str = ""  # comma-separated wake words; "" = freefall, free fall, skydive, sky dive
     gemini_link_refocus: bool = True  # bring back the app you were using before a Gemini task starts
+    gemini_link_listen: bool = False  # also hear "Freefall, ..." on the microphone (Gemini voice mode)
+    gemini_link_stt: str = ""  # speech model for that; "" = stt if it runs on this Mac, else parakeet:v3
 
     # storage
     runs_dir: str = "runs"

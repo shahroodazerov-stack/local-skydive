@@ -40,7 +40,7 @@ import tempfile
 import time
 import unicodedata
 from collections import Counter
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Awaitable, Callable, Iterable, Protocol, Sequence
 
 DEFAULT_WAKE_WORDS: tuple[str, ...] = ("freefall", "free fall", "skydive", "sky dive")
@@ -48,6 +48,7 @@ DEFAULT_WAKE_WORDS: tuple[str, ...] = ("freefall", "free fall", "skydive", "sky 
 STOP_WORDS = frozenset({"stop", "cancel", "abort", "halt", "stop it", "stop now", "never mind", "nevermind"})
 # Lines longer than this are prose, not a task.
 MAX_TASK_CHARS = 400
+MIC_SOURCE = "mic"
 # Placeholders in instructions ("FREEFALL: <task>") must never run.
 _PLACEHOLDER_RE = re.compile(r"^[<\[{(].*[>\]})]$|^\.\.\.$|^…$")
 # Text roles that hold conversation text. Editable fields (the prompt box)
@@ -114,8 +115,9 @@ def _wake_pattern(wake_words: Iterable[str]) -> re.Pattern[str]:
 class Trigger:
     """One task request found in the Gemini conversation.
 
-    source is "gemini" for Gemini's own FREEFALL: lines and "user" for wake
-    word lines (your typed or spoken words).
+    source is "gemini" for Gemini's own FREEFALL: lines, "user" for wake
+    word lines (your typed or spoken words) and "mic" for wake words heard
+    on this Mac's microphone.
     """
 
     task: str
@@ -233,15 +235,22 @@ class EchoFilter:
     from the same source ("Freefall, scroll down" twice) always run.
     """
 
-    def __init__(self, window_s: float = 30.0, threshold: float = 0.5):
+    def __init__(self, window_s: float = 30.0, threshold: float = 0.5, mic_repeat_s: float = 6.0):
         self.window_s = window_s
         self.threshold = threshold
+        # The microphone also hears Gemini reading a task back through the
+        # speakers; the same task heard twice that quickly is one request.
+        self.mic_repeat_s = mic_repeat_s
         self.recent: list[tuple[float, Trigger]] = []
 
     def is_echo(self, trig: Trigger, now: float) -> bool:
         self.recent = [(t, r) for t, r in self.recent if now - t <= self.window_s]
-        for _, prev in self.recent:
-            if prev.source != trig.source and prev.stop == trig.stop:
+        for t, prev in self.recent:
+            if prev.stop != trig.stop:
+                continue
+            other = prev.source != trig.source
+            mic_again = trig.source == prev.source == MIC_SOURCE and now - t <= self.mic_repeat_s
+            if other or mic_again:
                 if trig.stop or task_similarity(prev.task, trig.task) >= self.threshold:
                     return True
         self.recent.append((now, trig))
@@ -662,6 +671,7 @@ class GeminiLink:
         self.front = front
         self.refocus_settle_s = refocus_settle_s
         self.echo = EchoFilter()
+        self._drain_lock = asyncio.Lock()
 
     async def step(self) -> list[Trigger]:
         """One read + fire + submit round. Returns the triggers fired."""
@@ -679,27 +689,44 @@ class GeminiLink:
         if lines is not None:
             fired = self.tracker.update(self.parser.parse(lines), self.clock())
         for trig in fired:
-            self.stats.fired += 1
-            if self.echo.is_echo(trig, self.clock()):
-                self.stats.log.append(f"echo skipped: {trig.task}")
-                continue
-            if trig.stop:
-                self.queue.clear()
-                self.say("Gemini Link: stop")
-                try:
-                    await self.stop_fn()
-                except Exception as exc:
-                    self.say(f"Gemini Link: stop failed: {exc}")
-                continue
-            if len(self.queue) >= self.max_queue:
-                self.say(f"Gemini Link: queue full, dropped: {trig.task}")
-                continue
-            self.say(f"Gemini Link: task -> {trig.task}")
-            self.queue.append(trig.task)
+            await self._accept(trig)
         await self._drain()
         return fired
 
+    async def offer(self, trig: Trigger) -> None:
+        """A trigger from outside the conversation (the microphone): same rules, same queue."""
+        if self.front is not None:
+            await asyncio.to_thread(self.front.remember)
+        await self._accept(trig)
+        await self._drain()
+
+    async def _accept(self, trig: Trigger) -> None:
+        self.stats.fired += 1
+        if self.echo.is_echo(trig, self.clock()):
+            self.stats.log.append(f"echo skipped: {trig.task}")
+            return
+        if trig.stop:
+            self.queue.clear()
+            self.say("Gemini Link: stop")
+            try:
+                await self.stop_fn()
+            except Exception as exc:
+                self.say(f"Gemini Link: stop failed: {exc}")
+            return
+        if len(self.queue) >= self.max_queue:
+            self.say(f"Gemini Link: queue full, dropped: {trig.task}")
+            return
+        heard = " (heard)" if trig.source == MIC_SOURCE else ""
+        self.say(f"Gemini Link: task{heard} -> {trig.task}")
+        self.queue.append(trig.task)
+
     async def _drain(self) -> None:
+        # The poller and the microphone both drain; one at a time, so a task
+        # is never submitted twice.
+        async with self._drain_lock:
+            await self._drain_locked()
+
+    async def _drain_locked(self) -> None:
         while self.queue and self.clock() >= self._next_submit:
             task = self.queue[0]
             if self.front is not None:
@@ -729,6 +756,151 @@ class GeminiLink:
             await self.step()
             # Back off when reads are slow (a huge conversation), never spin.
             await self.sleep(max(self.poll_s, self.stats.last_read_s * 0.5))
+
+
+# --------------------------------------------------------------------------
+# Hearing the wake word on this Mac's microphone (Gemini voice mode)
+
+LISTEN_DEFAULT_STT = "parakeet:v3"
+LISTEN_MAX_UTTERANCE_S = 15.0
+
+
+class MicTriggers:
+    """Hear "Freefall, ..." said to Gemini voice mode, on this Mac's microphone.
+
+    Gemini voice mode does not always show what you said, so the screen
+    reader can miss it. This listens to the same microphone (macOS lets
+    several apps record at once), cuts it into utterances with the energy
+    VAD, transcribes each one with a speech model on this Mac and keeps only
+    the ones that start with a wake word. Everything else you say to Gemini
+    is transcribed locally and dropped; no audio or text leaves the Mac.
+    """
+
+    def __init__(
+        self,
+        stt: Any,
+        parser: TriggerParser,
+        offer: Callable[[Trigger], Awaitable[Any]],
+        *,
+        say: Callable[[str], None] = lambda message: print(message, flush=True),
+        max_utterance_s: float = LISTEN_MAX_UTTERANCE_S,
+    ):
+        self.stt = stt
+        self.parser = parser
+        self.offer = offer
+        self.say = say
+        self.max_utterance_s = max_utterance_s
+        self.heard = 0
+        self.transcribed = 0
+        self.fired = 0
+        self.last_text = ""
+        self._failed = False
+
+    async def run(self, chunks: Any) -> None:
+        from .audio.vad import EnergyVAD
+
+        vad = None
+        async for pcm, rate in chunks:
+            if vad is None:
+                vad = EnergyVAD(rate=rate, max_utterance_s=self.max_utterance_s)
+            for event in vad.feed(pcm, emit_speech=False):
+                if event.kind == "end":
+                    await self.utterance(event.pcm, rate)
+        if vad is not None:
+            for event in vad.flush():
+                await self.utterance(event.pcm, rate)
+
+    async def utterance(self, pcm: bytes, rate: int) -> Trigger | None:
+        from .audio.utterance import clean_transcript, heard_speech
+
+        self.heard += 1
+        if not heard_speech(pcm, rate):
+            return None
+        try:
+            text = clean_transcript(await self.stt.transcribe(pcm, rate))
+        except Exception as exc:  # one bad clip must not end the listener
+            if not self._failed:
+                self.say(f"Gemini Link: could not transcribe the microphone: {exc}")
+                self._failed = True
+            return None
+        self._failed = False
+        self.transcribed += 1
+        self.last_text = text
+        trig = self.parser.parse_line(text)
+        if trig is None:
+            return None
+        trig = replace(trig, source=MIC_SOURCE)
+        self.fired += 1
+        await self.offer(trig)
+        return trig
+
+
+def listen_stt(cfg: Any) -> tuple[str, str | None]:
+    """(speech-to-text spec for the listener, why it cannot run or None).
+
+    The listener hears everything said near the Mac, so it only uses speech
+    recognition that runs on the Mac itself.
+    """
+    from .audio.local_speech import is_local, problem
+    from .audio.stt import LOCAL_VENDOR
+    from .config import split_spec
+
+    stt = str(getattr(cfg, "stt", "") or "")
+    stays = is_local(stt) or split_spec(stt)[0] == LOCAL_VENDOR if stt else False
+    spec = str(getattr(cfg, "gemini_link_stt", "") or "") or (stt if stays else LISTEN_DEFAULT_STT)
+    vendor = split_spec(spec)[0]
+    if vendor in {LOCAL_VENDOR, "fake"}:
+        return spec, None
+    if not is_local(spec):
+        return spec, (
+            f"{spec} sends audio off this Mac; the Gemini Link listener hears everything you say, "
+            f'so it only uses a speech model on this Mac (gemini_link_stt = "{LISTEN_DEFAULT_STT}")'
+        )
+    return spec, problem(spec)
+
+
+async def run_listener(
+    link: GeminiLink,
+    cfg: Any,
+    parser: TriggerParser,
+    *,
+    say: Callable[[str], None] = lambda message: print(message, flush=True),
+    chunks: Any = None,
+    stt: Any = None,
+) -> MicTriggers | None:
+    """Listen for the wake word until cancelled. Never raises into the caller."""
+    if stt is None:
+        spec, why = listen_stt(cfg)
+        if why is not None:
+            say(f"note: Gemini Link is not listening: {why}")
+            return None
+        from .audio.stt import make_stt
+
+        try:
+            stt = make_stt(spec, cfg)
+        except Exception as exc:
+            say(f"note: Gemini Link is not listening: {exc}")
+            return None
+        warm = getattr(stt, "warm", None)
+        if warm is not None:
+            try:
+                await warm()
+            except Exception as exc:
+                say(f"note: Gemini Link is not listening: {exc}")
+                return None
+    mic = MicTriggers(stt, parser, link.offer, say=say)
+    try:
+        if chunks is None:
+            from .audio.sources import mic_chunks
+
+            chunks = mic_chunks(16000)
+        say(f'Gemini Link: listening for "{parser.wake_words[0].capitalize()}, ..." (speech model: {stt.name})')
+        await mic.run(chunks)
+    except asyncio.CancelledError:
+        raise
+    except Exception as exc:
+        say(f"note: Gemini Link stopped listening: {exc}")
+    return mic
 
 
 def wake_words(raw: str | None) -> list[str]:
@@ -764,19 +936,28 @@ async def run_in_brain(
     async def stop() -> Any:
         return await call("stop")
 
-    last_reason = None
-    while True:
-        reason = await asyncio.to_thread(reader.available)
-        if reason is None:
-            break
-        if reason != last_reason:
-            say(f"note: Gemini Link is waiting: {reason}")
-            last_reason = reason
-        await sleep(retry_s)
-    say(f"Gemini Link: watching the Gemini app (via {reader.name})")
     front = FrontAppTracker() if getattr(cfg, "gemini_link_refocus", True) else None
     link = GeminiLink(reader, submit, stop, parser=parser, say=say, sleep=sleep, clock=clock, front=front)
-    await link.run()
+    listener = None
+    if getattr(cfg, "gemini_link_listen", False):
+        # The microphone needs no Accessibility or Screen Recording access,
+        # so it starts at once, even while the screen reader waits.
+        listener = asyncio.create_task(run_listener(link, cfg, parser, say=say), name="gemini-link-listen")
+    try:
+        last_reason = None
+        while True:
+            reason = await asyncio.to_thread(reader.available)
+            if reason is None:
+                break
+            if reason != last_reason:
+                say(f"note: Gemini Link is waiting: {reason}")
+                last_reason = reason
+            await sleep(retry_s)
+        say(f"Gemini Link: watching the Gemini app (via {reader.name})")
+        await link.run()
+    finally:
+        if listener is not None:
+            listener.cancel()
 
 
 def start_in_brain(call: Callable[..., Awaitable[Any]], cfg: Any) -> "asyncio.Task[None] | None":
@@ -813,11 +994,25 @@ def cmd_gemini_link(args: Any) -> int:
     except ValueError as exc:
         print(f"gemini-link: {exc}", file=sys.stderr)
         return 2
+    listen = bool(getattr(args, "listen", False))
     why = reader.available()
     if why is not None:
         print(f"gemini-link: cannot read the Gemini app: {why}", file=sys.stderr)
         print("Open the Gemini app (Option+Shift+Space), then run: freefall gemini-link check", file=sys.stderr)
-        return 1
+        if not listen:
+            return 1
+        print("gemini-link: listening on the microphone only", file=sys.stderr)
+    listen_cfg = None
+    if listen:
+        from .config import load_config
+
+        listen_cfg = load_config()
+        if getattr(args, "stt", ""):
+            listen_cfg.gemini_link_stt = args.stt
+        _spec, problem = listen_stt(listen_cfg)
+        if problem is not None:
+            print(f"gemini-link: cannot listen: {problem}", file=sys.stderr)
+            return 1
 
     if args.print_only:
 
@@ -847,18 +1042,27 @@ def cmd_gemini_link(args: Any) -> int:
 
     front = None if args.no_refocus or args.print_only else FrontAppTracker()
     link = GeminiLink(reader, submit, stop, parser=parser, settle_s=args.settle, poll_s=args.poll, front=front)
-    print(
-        "Gemini Link is watching the Gemini app"
-        f" (reading via {reader.name}; wake words: {', '.join(wake)}; Ctrl+C to quit).\n"
-        "Say or type to Gemini:  Freefall, open Safari and search for the weather\n"
-        "Or prime Gemini once with: freefall gemini-link prime",
-        flush=True,
-    )
+    if why is None:
+        print(
+            "Gemini Link is watching the Gemini app"
+            f" (reading via {reader.name}; wake words: {', '.join(wake)}; Ctrl+C to quit).\n"
+            "Say or type to Gemini:  Freefall, open Safari and search for the weather\n"
+            "Or prime Gemini once with: freefall gemini-link prime",
+            flush=True,
+        )
 
     async def main() -> None:
+        listener = None
+        if listen_cfg is not None:
+            listener = asyncio.create_task(run_listener(link, listen_cfg, parser))
         try:
-            await link.run()
+            if why is None:
+                await link.run()
+            elif listener is not None:
+                await listener
         finally:
+            if listener is not None:
+                listener.cancel()
             if closer is not None:
                 await closer()
 
@@ -935,6 +1139,12 @@ def add_parser(sub: Any) -> Any:
     p.add_argument("--settle", type=float, default=0.8, help="seconds a line must hold still before it runs")
     p.add_argument("--poll", type=float, default=0.35, help="seconds between reads")
     p.add_argument("--print-only", action="store_true", help="print tasks instead of running them")
+    p.add_argument(
+        "--listen",
+        action="store_true",
+        help='also hear "Freefall, ..." on the microphone (Gemini voice mode); on-device speech model only',
+    )
+    p.add_argument("--stt", default="", help="speech model for --listen (default parakeet:v3)")
     p.add_argument(
         "--no-refocus",
         action="store_true",
