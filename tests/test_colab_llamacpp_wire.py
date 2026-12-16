@@ -22,6 +22,7 @@ from freefall.types import Frame, Message
 class LlamaServerLike(BaseHTTPRequestHandler):
     requests: list = []
     reject_extras = False
+    replies: list = []  # per request; default: one click
     key = "test-key-123"
 
     def log_message(self, *args):
@@ -46,10 +47,11 @@ class LlamaServerLike(BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
         self.end_headers()
+        reply = type(self).replies.pop(0) if type(self).replies else "click 640 400\n"
+        pieces = [reply[i : i + 7] for i in range(0, len(reply), 7)]
         chunks = [
             {"choices": [{"index": 0, "delta": {"role": "assistant", "content": None}}]},
-            {"choices": [{"index": 0, "delta": {"content": "click 640 "}}]},
-            {"choices": [{"index": 0, "delta": {"content": "400\n"}}]},
+            *({"choices": [{"index": 0, "delta": {"content": p}}]} for p in pieces),
             {"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]},
             {"choices": [], "usage": {"prompt_tokens": 1234, "completion_tokens": 6}},
         ]
@@ -71,6 +73,7 @@ class LlamaServerLike(BaseHTTPRequestHandler):
 def server():
     LlamaServerLike.requests = []
     LlamaServerLike.reject_extras = False
+    LlamaServerLike.replies = []
     httpd = ThreadingHTTPServer(("127.0.0.1", 0), LlamaServerLike)
     thread = threading.Thread(target=httpd.serve_forever, daemon=True)
     thread.start()
@@ -148,3 +151,45 @@ def test_colab_connect_probes_the_endpoint(server, tmp_path, capsys, monkeypatch
     out = capsys.readouterr().out
     assert code == 0, out
     assert profile.exists() and LlamaServerLike.key not in out
+
+
+def test_brain_loop_plans_with_colab_qwen_and_acts_in_dry_run(server):
+    """The whole planning loop: Qwen's streamed lines pass the gate and dispatch."""
+    from freefall.act.executor import Executor
+    from freefall.act.quartz import DryRunBackend
+    from freefall.brain import Brain, BrainConfig
+    from freefall.capture.ring import FrameRing
+    from freefall.clock import SessionClock
+    from freefall.decide.local import LocalDecider
+    from freefall.safety.gate import SafetyGate
+    from freefall.safety.killswitch import KillSwitch
+    from freefall.types import DisplayGeometry
+
+    LlamaServerLike.replies = ['click 640 400\ntype "weather in Paris"\nkey return\ndone "searched"\n']
+    clock = SessionClock()
+    ring = FrameRing()
+    f = frame()
+    f.t = clock.now()
+    f.display = DisplayGeometry(1, 0, 0, 1440, 900, 2.0)
+    ring.push(f)
+    backend = DryRunBackend()
+    ks = KillSwitch()
+    decider = LocalDecider()
+    brain = Brain(
+        provider=colab_provider.ColabProvider("qwen3.5-35b-a3b", LlamaServerLike.key, server),
+        decider=decider,
+        ring=ring,
+        executor=Executor(backend, clock, ks),
+        gate=SafetyGate(decider),
+        clock=clock,
+        killswitch=ks,
+        config=BrainConfig(max_turns=2),
+        printer=lambda msg: None,
+    )
+    result = asyncio.run(brain.run("search the weather in Paris"))
+    assert result.status == "done", result
+    kinds = [e.kind for e in backend.posted]
+    assert kinds[:3] == ["mouse_move", "mouse_down", "mouse_up"]
+    assert "unicode" in kinds and "key_down" in kinds
+    body = LlamaServerLike.requests[0]["body"]
+    assert any(isinstance(m.get("content"), list) for m in body["messages"])  # the screenshot went along
