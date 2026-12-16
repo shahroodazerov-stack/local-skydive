@@ -21,9 +21,9 @@ from .config import CONFIG_PATHS
 
 COLAB_PROVIDER = "colab:qwen3.5-35b-a3b"
 STRATA_PROVIDER = "strata:"
-# Screenshots for a Qwen planner on your own GPU or Colab. Measured with a real
-# Qwen3.5 model (scripts/dev/size_study.py): clicks as accurate as at 1280 px,
-# about 40% faster steps (fewer image tokens); 896 px lost accuracy.
+# Screenshots for a Qwen planner on your own GPU or Colab. Measured with the
+# real Qwen3.5-35B-A3B (scripts/dev/size_study.py): 8/11 clicks hit at 1024 px
+# vs 9/11 at 1280 px, 28% less time per step; with the 4B, 896 px lost accuracy.
 QWEN_MAX_EDGE = 1024
 
 _KEY_LINE = re.compile(r"^\s*([A-Za-z0-9_\-]+)\s*=")

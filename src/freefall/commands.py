@@ -485,6 +485,8 @@ def parse_line(
         loose = False  # a count word or a label: send the clients a canonical line
         prev = ""
         for t in tokens[2:]:
+            if m := re.fullmatch(r"\[([^\[\]|]+)\]", t):
+                t, loose = m.group(1), True  # "click 65 13 [left]": the grammar's brackets, copied
             tl = t.lower()
             loose = loose or tl not in {"left", "right", "middle"} and not re.fullmatch(r"x[1-3]", tl)
             after_button, prev = prev in {"left", "right", "middle"}, tl

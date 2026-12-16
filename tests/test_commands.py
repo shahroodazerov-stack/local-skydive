@@ -105,6 +105,10 @@ def test_click_label_after_the_point_is_ignored():
     one = cmd("click 615 110 left 1")  # Qwen3.5-35B-A3B's own habit
     assert one.args == {"x": 615, "y": 110, "button": "left", "count": 1} and one.raw == "click 615 110 left"
     assert cmd("click 5 6 right 2").args["count"] == 2
+    bracketed = cmd("click 65 13 [left]")  # the grammar's brackets, copied by the 35B
+    assert bracketed.args["button"] == "left" and bracketed.raw == "click 65 13 left"
+    assert cmd("click 65 13 [right] [x2]").args == {"x": 65, "y": 13, "button": "right", "count": 2}
+    assert isinstance(parse_line("click 65 13 [shift]"), Rejected)
     for line in ("click 1 2 3", "click 1 2 left 4", "click 1 2 left 1 1"):
         assert isinstance(parse_line(line), Rejected), line
     assert cmd("click 10 20 left twice").args["count"] == 2
