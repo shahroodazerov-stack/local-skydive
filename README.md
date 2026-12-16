@@ -18,7 +18,7 @@
   <img src="assets/freefall-hook-talk-small.gif" alt="Freefall in motion: you say what you want, and the Freefall companion flies to the right spot on screen and does it." width="420">
 </p>
 
-Freefall is a voice and screen agent for macOS that works with any model: OpenAI, Anthropic, Google Gemini, OpenRouter or a model running on your own machine. It streams your screen and your voice, starts acting while you are still talking, and hands quick judgments to a fast decision model so the big model only plans.
+Freefall is a voice and screen agent for macOS that works with any model: OpenAI, Anthropic, Google Gemini, OpenRouter, Qwen3.5-35B-A3B in your own Google Colab runtime, or a model running on your own machine. It streams your screen and your voice, starts acting while you are still talking, and hands quick judgments to a fast decision model so the big model only plans.
 
 ## Install
 
@@ -103,7 +103,7 @@ flowchart LR
 
 - **Native macOS app.** A menu-bar app with push to talk (hold the talk shortcut, ⌃Space by default), an on-screen companion that shows where it is about to act, and four input modes: Dry-run, Background (works inside another app while your pointer stays put), Drive, and Guide (explains, points and draws, never acts). See [The macOS app](#the-macos-app).
 - **Spoken replies, off by default.** Answers are written on screen. Turn on Speak replies (Settings > Voice) and every reply is spoken as it arrives, on your Mac with no key and no network. An OpenAI voice is optional. The talk shortcut (⌃Space by default) or Esc stops it at once.
-- **Any model.** One `vendor:model` string picks the planner: OpenAI, Anthropic, Gemini, OpenRouter, Ollama, LM Studio, vLLM or any OpenAI-compatible server. Or your ChatGPT plan, with no API key, through the Codex CLI you already signed in with. No vendor SDKs; every adapter is a thin HTTP client.
+- **Any model.** One `vendor:model` string picks the planner: OpenAI, Anthropic, Gemini, OpenRouter, Ollama, LM Studio, vLLM, Qwen3.5-35B-A3B in your own Google Colab runtime (`colab:`), or any OpenAI-compatible server. Or your ChatGPT plan, with no API key, through the Codex CLI you already signed in with. No vendor SDKs; every adapter is a thin HTTP client.
 - **Continuous screen.** ScreenCaptureKit capture that only sends changed frames, downscaled and timestamped. Retina and multi-display aware. Hide any app from capture with `--exclude-app <bundle id>`.
 - **Voice in.** Live microphone or a WAV file. Partial transcripts are checked while you speak, and the agent starts as soon as the request is complete.
 - **Voice that stays on your Mac.** `--stt whisper-local` (Settings > Voice > "Voice stays on this Mac") turns speech into text on a local Whisper server on 127.0.0.1; other hosts, redirects and proxies are refused. See [Voice that stays on your Mac](#voice-that-stays-on-your-mac).
@@ -114,7 +114,7 @@ flowchart LR
 - **Realtime and computer-use models.** OpenAI Realtime, Gemini Live and Gemini Computer Use are supported providers.
 - **Live mode (preview).** An always-on voice and screen session: one realtime model hears you, watches the screen and acts through tools while you talk. See [Live mode](#live-mode-preview).
 - **Six clocks.** Every action logs observation, transport, inference, dispatch, app response and feedback time to local JSONL. `freefall replay` prints the table; `freefall bench` measures capture and provider latency.
-- **MCP server.** `freefall mcp` lets other agents (Claude Code, Codex, Cursor) watch the screen, start tasks and send commands through the same safety gate. See [Use it from other agents](#use-it-from-other-agents-mcp).
+- **MCP server and Gemini account bridge.** `freefall mcp` lets other agents (Claude Code, Codex, Cursor) watch the screen, start tasks and send commands through the same safety gate. `freefall gemini-bridge` exposes the same tools to your Gemini account as a custom connected app over public HTTPS with OAuth 2.1 and a pairing PIN, using Gemini quota, not Antigravity quota. See [MCP](#use-it-from-other-agents-mcp) and [Gemini](#use-your-gemini-account-not-antigravity-quota).
 - **Brain server.** `freefall serve` runs the planner, decision model, safety gate and task list behind a local WebSocket. The macOS app streams frames and audio to it.
 - **Out of your way.** The app acts in Background mode by default and asks only before sending, deleting, paying or entering a password. Esc twice stops everything. The command line stays dry-run unless you pass `--live`. See [Safety](#safety).
 
@@ -331,6 +331,56 @@ Tools:
 
 Run `freefall serve` with the app connected and the MCP server drives the app through the same brain. With no app connected, it captures the screen itself and runs in dry-run only.
 
+## Qwen3.5-35B-A3B in your Google Colab
+
+Freefall can use **Qwen3.5-35B-A3B** (vision and tool calling, 35B total / 3B active) running in your own Google Colab runtime as the planner. Qwen is served by vLLM behind an HTTPS tunnel protected by a random API key. Freefall sends screen frames to your Colab runtime, and your Mac still runs the same safety gate, modes and Esc-twice stop.
+
+Three ways to connect:
+
+1. **Google Colab MCP, hosted endpoint.** Get an OAuth access token with the `colaboratory` scope and a Google Cloud quota project, set `FREEFALL_COLAB_ACCESS_TOKEN`, then run `freefall colab start`. Freefall calls the Colab MCP tools (`list_runtimes`, `create_runtime`, `create_session`, `execute_code`) to pick an eligible GPU, start the model, wait for it and save the connection.
+2. **Google Colab MCP, local browser bridge.** Install [`uv`](https://docs.astral.sh/uv/) and stay signed in to Colab. `freefall colab start --transport stdio` runs `googlecolab/colab-mcp`, which connects to a Colab tab in your browser, then starts the model there. The browser bridge needs an open A100 tab and has a short connect window; the hosted MCP endpoint or the notebook is more automatic.
+3. **Notebook or your own endpoint.** Run `freefall colab notebook --out Freefall_Qwen35_Colab.ipynb`, open it in Colab with an eligible GPU, and run all cells. Copy the printed URL and API key into `freefall colab connect --url <https-url> --api-key <key>`.
+
+Then use it:
+
+```bash
+freefall colab status
+freefall run --dry-run --provider colab:qwen3.5-35b-a3b --decider local --text "open Safari"
+# In the Mac app: Settings > Models > Colab (Qwen)
+freefall colab stop            # stops vLLM and the tunnel in Colab
+freefall colab stop --forget   # also removes the saved profile
+freefall colab doctor          # profile fields (never the key) and endpoint check
+```
+
+`colab:` and the aliases `qwen-colab:`, `google-colab:` and `colab-qwen:` use the saved profile model, or `qwen3.5-35b-a3b` by default. `FREEFALL_COLAB_BASE_URL`, `FREEFALL_COLAB_API_KEY` and `COLAB_API_KEY` override the saved profile. Thinking is off by default for fast command lines (`colab_think = true` or `FREEFALL_COLAB_THINK=1` turns it on); a server that rejects the optional Qwen sampling fields gets one automatic retry with a plain payload.
+
+**Hardware limit.** The official GPTQ-Int4 checkpoint is about 22.8 GiB before the vision encoder, KV cache and CUDA overhead. A free T4 (16 GB) and a Colab L4 (about 22.5 GiB usable) cannot hold it; the bootstrap refuses them with a clear message. Use **A100 40 GB or 80 GB** (Colab Pro), or H100/H200/L40S when offered. The bootstrap picks a 16k context on 40 GB and 32k on larger GPUs.
+
+The random tunnel key is saved in `~/.freefall/colab.json` (folder `0700`, file `0600`) and is never printed. Read the full guide: [docs/google-colab-qwen35.md](docs/google-colab-qwen35.md).
+
+## Use your Gemini account, not Antigravity quota
+
+Since **18 June 2026**, Gemini CLI does not serve the consumer Google-account sign-in (free, Google AI Pro, Google AI Ultra). Those accounts moved to Antigravity CLI (`agy`), which uses separate Antigravity quota. Freefall does not use Antigravity credentials or quota.
+
+The supported route for your Gemini account is a **custom connected app** in Gemini Apps. Freefall exposes its MCP tools on a public HTTPS URL with OAuth 2.1 (Dynamic Client Registration and PKCE S256) and a pairing PIN. Gemini is the planner; Freefall executes safely on your Mac.
+
+```bash
+freefall gemini-app status                   # check the Mac app and tunnel tools
+freefall gemini-bridge --tunnel cloudflared  # quick HTTPS tunnel; prints MCP URL and pairing PIN
+# Stable URL instead: --tunnel tailscale, or --tunnel none --public-url https://your-host
+```
+
+Keep the terminal open. Copy the printed `MCP Server URL` (it ends in `/mcp`) and `Pairing PIN`. On a computer:
+
+1. Open [gemini.google.com](https://gemini.google.com) > **Settings > Connected Apps > Custom apps**, or **Developer Mode** at [gemini.google.com/devmode](https://gemini.google.com/devmode).
+2. Add a custom app with the HTTPS `/mcp` URL. Leave client ID and secret empty; Freefall supports Dynamic Client Registration.
+3. On Freefall's approval page, enter the pairing PIN and approve.
+4. In Gemini chat, mention `@Freefall` and ask, for example, `@Freefall observe my screen` first, then a task.
+
+This uses the connected-app quota of your **Gemini account**, not Antigravity. Gemini's own safety layer also sees explicit annotations on the 9 Freefall tools. Requirements: personal Google Account, 18+, United States, English, Gemini Apps History on. Add custom apps on the web; the phone Gemini app cannot add them.
+
+**Gemini Mac desktop app.** The desktop app has its own built-in Computer Use feature with separate plan and region rules. Google does not document adding custom MCP apps inside the Mac desktop app. Register Freefall on the web; connected apps belong to the Google Account and appear on surfaces where Google lists them. If the desktop app does not show Freefall yet, use gemini.google.com or the desktop app's own Computer Use. Read [docs/gemini-desktop-app.md](docs/gemini-desktop-app.md) and [docs/gemini-account-bridge.md](docs/gemini-account-bridge.md).
+
 ## Use any model
 
 | Provider string | Uses |
@@ -344,6 +394,7 @@ Run `freefall serve` with the app connected and the MCP server drives the app th
 | `openrouter:<model id>` | any model on OpenRouter, e.g. `openrouter:anthropic/claude-haiku-5.5` |
 | `deepseek:<model>` | DeepSeek Chat Completions, streamed with thinking off, e.g. `deepseek:deepseek-flash` (`deepseek-v4-pro` cannot read images) |
 | `ollama:<model>`, `lmstudio:<model>`, `vllm:<model>`, `openai-compatible:<model>` | local or self-hosted servers |
+| `colab:<model>` or `colab:` (`qwen-colab:`, `google-colab:`, `colab-qwen:`) | Qwen3.5-35B-A3B in your own Google Colab runtime over HTTPS, set up by `freefall colab start` or `freefall colab connect`. No provider API key; thinking off by default for fast replies. See [Qwen in Google Colab](#qwen35-35b-a3b-in-your-google-colab) |
 | `chatgpt:` or `chatgpt:<model>` | your ChatGPT plan, no API key: runs the Codex CLI you installed and signed in with (`codex login`), locked down (no shell, apps, web search or MCP servers, read-only, ephemeral) to one tool that returns command lines. In the app: Settings > Models > Use my ChatGPT plan |
 
 Decision models (`--decider`): `openai:gpt-6-luna` (OpenAI Decisions API), `structured:<provider string>` (JSON answers from any provider above), `jev` (TypeSafe), `jev:openrouter:typesafe/jev-1.14` (Jev through OpenRouter's Decisions API, same OpenRouter key as the planner), `nemotron` (NVIDIA Nemotron 3.5 Decision 8B on your own vLLM or SGLang server, no key, text only: frames are not sent, the safety gate keeps its offline check as a floor, a malformed or empty reply asks instead of running, and Live mode's `check` tool and MCP `decide` do not work; `FREEFALL_NEMOTRON_BASE_URL`, default `http://127.0.0.1:8000/v1`), `local` (offline heuristics, used when no key is set).
@@ -365,7 +416,7 @@ In the app, download and pick one in Settings > Voice. From the command line: `f
 
 To remove a downloaded model, run `freefall speech-model remove <model>`, for example `freefall speech-model remove parakeet:v3`. If Windows says a file is in use, close the program using the model and retry. The command prints `missing` once the model folder is gone.
 
-Keys are read from environment variables (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`, `OPENROUTER_API_KEY`, `DEEPSEEK_API_KEY`, ...) at call time and never written to disk. Use another variable name with `--key-env anthropic=MY_CLAUDE_KEY`. See `.env.example`.
+Provider keys are read from environment variables (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`, `OPENROUTER_API_KEY`, `DEEPSEEK_API_KEY`, ...) at call time and never written to disk. Use another variable name with `--key-env anthropic=MY_CLAUDE_KEY`. The optional Colab tunnel key is the exception: `freefall colab connect` saves it in a private `0600` file (`~/.freefall/colab.json`) so the `colab:` provider can use it. See `.env.example`.
 
 Pointer lane (optional): with `FREEFALL_POINTER=dexter` and `FREEFALL_DEXTER_URL=ws://host:port/ws` pointing at a running Dexter-1 server, the planner can write `point "Click the \"Apply\" button"` and a small pointer model finds the target. The clicks, scrolls and drags it returns go through the same safety gate and modes. It only sees frames of the one app the client targets. On an M1 Pro (MLX) a step takes about 0.95 s; a 4090-class GPU is built for about 0.13 s. `freefall doctor` checks the connection. The instruction text and the app's frames go to that server: for a remote one use `wss://` or an SSH tunnel and set `DEXTER_SERVER_KEY` (server) and `FREEFALL_DEXTER_KEY` (Freefall); `ws://` to another host is refused unless `FREEFALL_DEXTER_ALLOW_CLEARTEXT=1`.
 
@@ -375,6 +426,10 @@ Pointer lane (optional): with `FREEFALL_POINTER=dexter` and `FREEFALL_DEXTER_URL
 - **Commands dispatched line by line.** The first click runs while the model is still writing the second line.
 - **Quick judgments on a decision model.** Yes/no and pick-one questions go to a model built for them instead of the planner. On one screenshot, five typed judgments took 736 ms on the OpenAI Decisions API versus 2,619 ms to first text on the Responses API (single run, not a benchmark).
 - **Risk checks overlap with streaming.** Each command is assessed as soon as its line arrives, so safety does not wait for the whole reply.
+- **Connections are warmed while you speak.** For ChatGPT plan, local HTTP and Colab planners, a session opens the provider connection when it starts, and pooled HTTP connections stay open between turns. Warm-up normally finishes while you are still talking, so the first task does not pay for DNS, TCP and TLS setup. `warm()` sends `GET /models` only: no prompt, no screenshot, no tokens.
+- **Live frames follow activity, not a polling clock.** The Live mode frame pacer waits on an event instead of waking every 100 ms, and mic voice, voice-activity detection and tool calls wake it at once while max FPS is still enforced.
+- **Repeated pointing is cached.** In Live mode, a successful point on the same frame and target is reused without another model call, and identical concurrent lookups share one call. A new frame always misses the cache; failures are never cached.
+- **No settle wait after a turn that only speaks.** A turn that only says, notes or finishes does not wait the full 1.5 s screen-settle budget. Real clicks, typing and other acting commands still wait for a fresh frame and still refuse an unverified `done`.
 
 ## Freefall compared
 
@@ -440,11 +495,13 @@ While Freefall runs, it streams your screen to the model you pick, like other sc
 | Who gets it | What | How often |
 |---|---|---|
 | Your model (OpenRouter, OpenAI, Anthropic, Google, DeepSeek) | Newest frame, task, accessibility text, your notes for the app in use | Once per planning turn |
+| Qwen3.5-35B-A3B in your Google Colab runtime | Same, sent through your HTTPS tunnel to Google Colab | Once per planning turn |
+| Gemini Apps through `freefall gemini-bridge` | Tool calls and screen frames Gemini requests while the bridge runs | While you ask Gemini to act |
 | Live model (Google by default, or OpenAI) | Voice and screen | While Live is on: about 1 frame a second while you talk |
 | DeepSeek, if it is your model, no OpenAI key is saved and no speech model on this Mac is selected | Push-to-talk audio | Per push to talk |
 | OpenAI, if its key is saved | Push-to-talk audio, unless a speech model on this Mac is selected; the action and frame for the safety check | Per push to talk; per click or typed text |
 
-A local model keeps it all on your Mac. Settings > Privacy switches between the whole screen and Private mode.
+A local model keeps it all on your Mac. Qwen in Colab sends frames to your Google Colab runtime, not to a model vendor API. Settings > Privacy switches between the whole screen and Private mode.
 
 ## Safety
 
@@ -456,15 +513,15 @@ Freefall acts for you and stays out of your way, and you can always stop it:
 - **Your input wins.** In the CLI and in the app's Drive and Dry-run modes, moving the mouse or typing stops the agent. In Background mode you keep working in other apps while it acts, and Esc twice still stops it. With a gamepad, head pointer or other assistive pointer, set Settings > Safety > Pointer tolerance to Assistive: pointer drift no longer counts as taking over, while a deliberate move, a click or a key still does.
 - **Passwords stay out.** Password and secure field values are never read or sent.
 - **No telemetry.** Timing logs stay on your machine under `runs/`. Frames go only to the model providers you choose; use a local model if that is not acceptable.
-- **MCP stays local.** HTTP binds to `127.0.0.1` and requires a bearer token. Anyone with the token can use the same brain and see screen images. Share it only with trusted clients.
+- **MCP is local by default; the Gemini bridge is opt-in.** `freefall mcp --http` binds to `127.0.0.1` and requires a static bearer token. `freefall gemini-bridge` (or `mcp --http ... --oauth`) opens a public HTTPS tunnel with OAuth 2.1, a pairing PIN and revocable tokens, and serves only the MCP and OAuth routes. Anyone with a valid token can use the same brain and see screen images. Share it only with clients you trust, and stop the bridge with `Ctrl+C` when you are done.
 
 Report vulnerabilities privately; see [SECURITY.md](SECURITY.md).
 
 ## FAQ
 
-**Do I need an API key?** Not to try it: the Demo model is scripted and runs offline, and a local model through Ollama needs no key. For real work, one OpenRouter key gives you most models; OpenAI, Anthropic and Gemini keys work directly.
+**Do I need an API key?** Not to try it: the Demo model is scripted and runs offline, a local model through Ollama needs no key, and Qwen3.5-35B-A3B in your Google Colab runtime uses a random tunnel key saved locally, not a provider account key. For hosted models, one OpenRouter key gives you most models; OpenAI, Anthropic and Gemini keys work directly.
 
-**Where do my keys go?** The app keeps them in your login Keychain and passes the ones the brain needs (your model's key, the Live model's key, and OpenAI's for voice) to the brain it starts, as environment variables of that one process. A brain you start yourself, and the command line, read your environment instead. Keys are never written to files or logs, and provider errors that echo a key back are scrubbed before they are shown or logged.
+**Where do my keys go?** The app keeps provider keys in your login Keychain and passes the ones the brain needs (your model's key, the Live model's key, and OpenAI's for voice) to the brain it starts, as environment variables of that one process. A brain you start yourself, and the command line, read your environment instead. Provider keys are never written to files or logs, and provider errors that echo a key back are scrubbed before they are shown or logged. Two new local-only state files exist for the optional features: `~/.freefall/colab.json` (mode `0600`) holds your Colab tunnel URL and random tunnel key, and `~/.freefall/mcp-oauth.json` (mode `0600`) holds the Gemini bridge's OAuth client metadata and token hashes, never plaintext tokens.
 
 **What leaves my Mac?** Your whole screen while Freefall runs (or one app's windows in Private mode), your voice while you hold the talk shortcut (⌃Space by default) or while Live is on, and the text of the app you are using, sent to the providers you picked. See [What leaves your computer](#what-leaves-your-computer). There is no telemetry. Pick a local model if nothing should leave the machine.
 
@@ -481,7 +538,7 @@ Report vulnerabilities privately; see [SECURITY.md](SECURITY.md).
 ## Roadmap
 
 - Signed and notarized app downloads, so you do not need to build the app yourself.
-- MCP server: more tools and remote brains.
+- MCP server: more tools, and a live check of the Gemini connected-app OAuth flow on Google's side.
 - More providers and decision backends.
 - Published latency benchmarks across models.
 
