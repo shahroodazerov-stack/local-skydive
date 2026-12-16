@@ -8,7 +8,7 @@ import json
 import httpx
 import pytest
 
-from freefall.commands import PIXELS, model_space
+from freefall.commands import NORM1000, PIXELS, model_space
 from freefall.config import Config
 from freefall.providers import _http, get_provider
 from freefall.providers.base import Message, Provider, ProviderError
@@ -63,12 +63,17 @@ def test_aliases_attributes_and_empty_or_default_model(monkeypatch):
         assert p.vendor == "colab"
         assert p.model == "Qwen/Qwen3.5-35B-A3B"
         assert p.supports_images is True and p.supports_audio_in is False
-        assert p.coordinate_space == model_space("Qwen/Qwen3.5-35B-A3B") == PIXELS
+        # Qwen3.5 points on a 0-1000 grid, like Qwen3-VL (checked on a real model).
+        assert p.coordinate_space == model_space("Qwen/Qwen3.5-35B-A3B") == NORM1000
     for spec in ("colab:", "colab:default", "qwen-colab:"):
         p = get_provider(spec, cfg)
         assert p.name == "colab:qwen3.5-35b-a3b" and p.model == "qwen3.5-35b-a3b"
     # Qwen3-VL keeps its normalized grid through the same provider.
     assert get_provider("colab:qwen3-vl:8b", cfg).coordinate_space == model_space("qwen3-vl:8b")
+    for model in ("qwen3.5-35b-a3b", "Qwen/Qwen3.5-4B", "qwen3.6-35b-a3b"):
+        assert model_space(model) == NORM1000
+    for model in ("Qwen/Qwen2.5-VL-7B-Instruct", "qwen3-32b", "llava-1.6"):
+        assert model_space(model) == PIXELS
 
 
 def test_saved_profile_supplies_url_key_and_model(clean_env):

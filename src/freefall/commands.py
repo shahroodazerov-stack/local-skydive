@@ -708,8 +708,10 @@ def coordinate_space(provider, override: str | None = None) -> str:
 def model_space(model: str) -> str:
     """Convention by model id, for adapters that serve many vendors' models."""
     model = model.lower()
-    # Qwen3-VL uses relative coordinates. Qwen2.5-VL uses pixels.
+    # Qwen3-VL and the natively multimodal Qwen3.5 and later point on a
+    # 0-1000 grid (checked against a real Qwen3.5 model: Safari's Dock icon at
+    # pixel 508,746 of 1280x800 came back as [397, 924]). Qwen2.5-VL uses pixels.
     name = model.rsplit("/", 1)[-1]
-    if re.match(r"qwen3-vl(?:$|[:-])", name):
+    if re.match(r"qwen3-vl(?:$|[:-])", name) or re.match(r"qwen3\.\d", name):
         return NORM1000
     return NORM1000 if "gemini" in model else PIXELS

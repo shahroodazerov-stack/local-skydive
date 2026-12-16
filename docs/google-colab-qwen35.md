@@ -25,6 +25,20 @@ How the llama.cpp route works:
 - It reads the downloaded GGUF headers to compute exactly how many layers' experts must live in CPU RAM, starts `llama-server` with the vision projector (`mmproj`, F16), flash attention, an 8-bit KV cache and `--jinja`, and if the GPU still runs out of memory it retries with more layers offloaded.
 - The API key is written to a `0600` key file (`--api-key-file`), never put on the command line.
 
+What was checked against real files and models (Linux, CPU only; no Colab GPU):
+
+- **The real Qwen3.5-35B-A3B Q4_K_M GGUF** (Docker Hub `ai/qwen3.5:35b-a3b-q4_K_M`, header only): 40 layers, 256 experts with 8 active. 18.12 GiB of expert weights plus 2.37 GiB of everything else add up to the 20.50 GiB file. With the default 3.2 GB overhead, the offload comes out as:
+
+  | GPU | `--n-cpu-moe` | Expert weights in CPU RAM |
+  |---|---|---|
+  | T4 | 20 | 9.1 GiB, too much for the free tier's RAM, so a smaller quant is chosen there |
+  | L4 | 3 | 1.4 GiB |
+  | A100 | 0 | none |
+
+- **llama.cpp itself:** `llama-server` built from source accepts every flag the bootstrap passes, enforces the key file, and streams to Freefall's provider (`tests/test_colab_llamacpp_live.py`).
+- **A real vision model** (SmolVLM) reads the screenshots Freefall sends (`tests/test_colab_llamacpp_vision_live.py`).
+- **A real Qwen3.5 model** (4B, same family, chat template and vision encoder) drives Freefall's planning loop, and its click lands on the right Dock icon (`tests/test_colab_qwen35_live.py`). This check found that Qwen3.5 points on a 0-1000 grid, not in pixels. Freefall now reads Qwen3.5 coordinates that way; before, clicks went to the wrong place.
+
 Bootstrap flags for this route: `--backend llamacpp`, `--quant`, `--n-cpu-moe N`, `--gguf-repo`, `--gpu-overhead-gb` (default 3.2), `--llama-server /path` (skip the build), `--llamacpp-ref <tag>` (pin a llama.cpp version) and `--no-vision`.
 
 The vLLM route uses vLLM 0.17 or newer with the official `Qwen/Qwen3.5-35B-A3B-GPTQ-Int4` checkpoint, `qwen3` reasoning parser, `qwen3_coder` tool parser, up to four images per prompt, one sequence, and `--trust-remote-code`. vLLM is installed automatically the first time if the runtime does not have it. Qwen thinks by default; the Freefall `colab:` provider sends `chat_template_kwargs: {"enable_thinking": false}` so command lines start sooner (both servers support it). Start with `decider=local` if you do not have an OpenAI key. The vLLM API key is passed in `VLLM_API_KEY`, not on the process command line.
