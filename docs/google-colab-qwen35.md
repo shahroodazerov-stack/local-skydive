@@ -164,6 +164,7 @@ Each planning step sends one screenshot and waits for Qwen's first command line.
 - **Screenshot size.** Qwen spends roughly one token per 32x32 pixels of screenshot. `max_edge = 1024` in `~/.config/freefall/config.toml` (default 1280) cuts that by about a third; useful on a T4, at some cost on tiny targets.
 - **No memory-mapping for offloaded experts.** When some experts live in CPU RAM, the bootstrap loads them without memory-mapping (`--load-mode none`, or `--no-mmap` on older llama.cpp builds), so llama.cpp can repack them for faster CPU matrix maths. It only passes flags that `llama-server --help` lists.
 - **Thinking off.** It is off by default (`colab_think = false`); turning it on adds seconds per step.
+- **The planner prompt is cached.** Measured with llama-server: the first step processed all 1,918 prompt tokens, and every later step only about 735, because the 1,175-token planner prompt is reused. What is left per step is the screenshot and the request, so the screenshot size is the main lever.
 - **Keep the runtime warm.** The first request after start loads caches; later steps are faster. The system prompt is reused between steps (the screenshot comes last), so llama.cpp and vLLM do not re-read it.
 - **A stable tunnel.** A Cloudflare quick tunnel adds tens of milliseconds; your own named tunnel or Tailscale (`--tunnel-url`) is similar and keeps the URL across restarts.
 - **Measure it.** `freefall bench` logs each clock (capture, request, first token, first action) under `runs/`.
