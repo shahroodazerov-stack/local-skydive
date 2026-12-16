@@ -244,3 +244,58 @@ def test_stop_colab_uses_profile_session_runtime_and_reports_errors(monkeypatch)
             mcp_client=FakeMCP(replies=[ColabMCPError("bridge offline")]),
             runtime_id="rt-3",
         )
+
+
+def test_browser_cell_tools_match_renamed_tools():
+    from freefall.colab.mcp_client import browser_cell_tools
+
+    tools = [
+        {"name": "open_colab_browser_connection"},
+        {"name": "insert_code_cell_add"},
+        {"name": "add_markdown_cell"},
+        {"name": "run_all_cells"},
+        {"name": "run_cell"},
+        {"name": "get_cell_output"},
+        {"name": "remove_or_delete_cell"},
+    ]
+    found = browser_cell_tools(tools)
+    assert found["add"] == "insert_code_cell_add"
+    assert found["run"] == "run_cell" and found["poll"] == "get_cell_output"
+    assert found["delete"] == "remove_or_delete_cell" and found["available"] is True
+    exact = browser_cell_tools([{"name": "add_code_cell"}, {"name": "run_code_cell"}])
+    assert exact["add"] == "add_code_cell" and exact["run"] == "run_code_cell" and exact["poll"] is None
+
+
+def test_nonblocking_bridge_output_is_polled_by_cell_id(monkeypatch):
+    import asyncio
+
+    tools = [
+        {"name": "add_code_cell", "inputSchema": {"properties": {"code": {}, "language": {}}}},
+        {"name": "run_code_cell", "inputSchema": {"properties": {"cellId": {}}}},
+        {"name": "get_cell_output", "inputSchema": {"properties": {"cellId": {}}}},
+        {"name": "delete_cell", "inputSchema": {"properties": {"cellId": {}}}},
+    ]
+    calls = []
+    outputs = iter(
+        [{"status": "running"}, {"status": "running", "text": "FREEFALL_COLAB_PENDING"}, {"status": "completed"}]
+    )
+
+    class Client:
+        async def call_tool(self, name, args):
+            calls.append((name, args))
+            if name == "add_code_cell":
+                return {"cellId": "c1"}
+            if name == "run_code_cell":
+                return {"status": "running"}
+            if name == "get_cell_output":
+                return next(outputs)
+            return {}
+
+    real_sleep = asyncio.sleep
+    monkeypatch.setattr(prov.asyncio, "sleep", lambda s: real_sleep(0))
+    cell_tools = prov.browser_cell_tools(tools)
+    result = asyncio.run(prov._exec_browser_code(Client(), tools, "print(1)", cell_tools))
+    assert "FREEFALL_COLAB_PENDING" in result["text"]
+    polls = [a for n, a in calls if n == "get_cell_output"]
+    assert polls and all(a == {"cellId": "c1"} for a in polls)
+    assert calls[-1] == ("delete_cell", {"cellId": "c1"})

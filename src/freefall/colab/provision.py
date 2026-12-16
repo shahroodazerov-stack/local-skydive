@@ -571,6 +571,7 @@ async def _poll_browser_execution(
     execution_id: str,
     initial: dict[str, Any],
     timeout_s: float = 120.0,
+    cell_id: str = "",
 ) -> dict[str, Any]:
     """Poll a non-blocking browser run (forked bridges) until it ends."""
     props = tool_schema(tools, poll_name).get("properties")
@@ -584,12 +585,16 @@ async def _poll_browser_execution(
     result = initial
     while time.monotonic() < deadline:
         args: dict[str, Any] = {}
-        id_key = (
-            "execution_id"
-            if "execution_id" in props or not props
-            else next((k for k in props if "exec" in k.lower() and "id" in k.lower()), "execution_id")
-        )
-        args[id_key] = execution_id
+        exec_key = next((k for k in props if "exec" in k.lower() and "id" in k.lower()), None)
+        cell_key = next((k for k in ("cellId", "cell_id") if k in props), None)
+        if "execution_id" in props or not props:
+            args["execution_id"] = execution_id
+        elif exec_key is not None:
+            args[exec_key] = execution_id
+        elif cell_key is not None and cell_id:
+            args[cell_key] = cell_id  # get_cell_output-style tools key on the cell
+        else:
+            args["execution_id"] = execution_id
         if "cursor" in props:
             args["cursor"] = cursor
         if "wait_seconds" in props:
@@ -610,8 +615,13 @@ async def _poll_browser_execution(
             "error",
             "cancelled",
             "timeout",
+            "idle",
+            "done",
+            "finished",
         ):
             break
+        if not status and text and not execution_id:
+            break  # a cell-output tool without a status: the output is the answer
         await asyncio.sleep(0.2)
     else:
         raise ColabError(f"Colab cell {execution_id} did not finish within {timeout_s:.0f} s")
@@ -656,8 +666,12 @@ async def _exec_browser_code(
         execution_id = _extract_execution_id(result)
         status = str(result.get("status") or "").lower()
         poll_name = cell_tools.get("poll")
-        if execution_id and poll_name and status and status not in ("completed", "succeeded", "failed", "error"):
+        running = status and status not in ("completed", "succeeded", "failed", "error", "idle", "done", "finished")
+        if poll_name and execution_id and running:
             result = await _poll_browser_execution(client, tools, str(poll_name), execution_id, result)
+        elif poll_name and not execution_id and (running or not _result_text(result).strip()):
+            # Non-blocking bridges that report output per cell (get_cell_output).
+            result = await _poll_browser_execution(client, tools, str(poll_name), "", result, cell_id=cell_id)
         return result
     finally:
         delete_name = cell_tools.get("delete")

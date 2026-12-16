@@ -251,24 +251,44 @@ def execute_tool_name(tools: Any) -> str | None:
     return None
 
 
+def _first_with(names: Any, *words: str, avoid: tuple[str, ...] = ()) -> str | None:
+    for name in names:
+        low = name.lower()
+        if all(w in low for w in words) and not any(a in low for a in avoid):
+            return name
+    return None
+
+
 def browser_cell_tools(tools: Any) -> dict[str, str | None]:
     """Notebook cell tools of the open-source Colab browser bridge, when present.
 
     Official bridge: add_code_cell -> run_code_cell(cellId=...). Some forks add
-    run_code_cell_blocking and get_code_execution for non-blocking runs.
+    run_code_cell_blocking and get_code_execution (or get_cell_output) for
+    non-blocking runs. Exact names win; otherwise a tool is matched by the
+    words in its name, so a renamed tool in a newer bridge still works.
     """
-    available = set(tool_names(tools))
-    add = _ADD_CELL_TOOL if _ADD_CELL_TOOL in available else None
-    run = None
+    names = tool_names(tools)
+    available = set(names)
+    add = (
+        _ADD_CELL_TOOL if _ADD_CELL_TOOL in available else _first_with(names, "add", "cell", avoid=("markdown", "text"))
+    )
     if _RUN_BLOCKING_TOOL in available:
         run = _RUN_BLOCKING_TOOL
     elif _RUN_CELL_TOOL in available:
         run = _RUN_CELL_TOOL
+    else:
+        run = _first_with(names, "run", "cell", "block") or _first_with(names, "run", "cell", avoid=("all",))
+    poll = (
+        _POLL_EXECUTION_TOOL
+        if _POLL_EXECUTION_TOOL in available
+        else _first_with(names, "get", "execution") or _first_with(names, "cell", "output")
+    )
+    delete = _DELETE_CELL_TOOL if _DELETE_CELL_TOOL in available else _first_with(names, "delete", "cell")
     return {
         "add": add,
         "run": run,
-        "poll": _POLL_EXECUTION_TOOL if _POLL_EXECUTION_TOOL in available else None,
-        "delete": _DELETE_CELL_TOOL if _DELETE_CELL_TOOL in available else None,
+        "poll": poll,
+        "delete": delete,
         "open": _OPEN_BROWSER_TOOL if _OPEN_BROWSER_TOOL in available else None,
         "available": add is not None and run is not None,
     }
