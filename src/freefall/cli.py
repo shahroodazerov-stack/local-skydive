@@ -725,7 +725,7 @@ def watch_user_input(brain, executor, loop):
     keys that answer a terminal confirmation, which the raw monitor count
     would include)."""
     executor.user_event_count = lambda: brain.takeovers
-    return lambda kind, keycode=None: loop.call_soon_threadsafe(brain.interrupt, f"user {kind}", keycode)
+    return lambda kind, keycode=None, at=None: loop.call_soon_threadsafe(brain.interrupt, f"user {kind}", keycode, at)
 
 
 async def _run_async(args, cfg: Config) -> int:

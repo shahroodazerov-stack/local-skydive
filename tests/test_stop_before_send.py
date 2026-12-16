@@ -262,6 +262,16 @@ def test_the_return_that_lands_just_after_the_prompt_closes_is_absorbed(keycode)
     assert fresh.interrupted.is_set() and fresh.takeovers == 1
 
 
+def test_the_return_grace_uses_the_event_time_even_when_delivery_is_late():
+    brain, *_ = build()
+    keycode = sorted(RETURN_KEYCODES)[0]
+    brain._answered_t = 100.0
+    brain.interrupt("user key_down", keycode, at=100.05)  # pressed in the grace window, delivered late
+    assert not brain.interrupted.is_set() and brain.takeovers == 0
+    brain.interrupt("user key_down", keycode, at=100.2)  # pressed after the grace window
+    assert brain.interrupted.is_set() and brain.takeovers == 1
+
+
 @pytest.mark.parametrize("keycode", [None, 0, 16, 53])
 def test_any_other_key_just_after_the_prompt_closes_is_a_takeover(keycode):
     # Only a late Return or Enter is the answer once the prompt has closed.
@@ -380,7 +390,9 @@ def test_a_skipped_click_does_not_move_the_click_time():
     assert brain._last_dispatch_t == first.dispatched_t
     gate.hook = lambda kw: stop_on(brain, "interrupt")
     skipped = dispatch(brain, "click 20 20")
-    assert skipped.extra["skipped"] == "interrupted" and skipped.dispatched_t > first.dispatched_t
+    assert skipped.extra["skipped"] == "interrupted"
+    # Windows' monotonic clock can tick in ~16 ms steps, so two fast dispatches may tie.
+    assert skipped.dispatched_t is not None and skipped.dispatched_t >= first.dispatched_t
     assert brain._last_dispatch_t == first.dispatched_t  # the click that ran, not the skipped one
     assert brain._last_mutating_cmd.raw == "click 10 10" and brain._changes_at_mutation == changes
 

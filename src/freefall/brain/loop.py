@@ -347,10 +347,15 @@ class Brain:
         if self.telemetry:
             self.telemetry.event(type_, **fields)
 
-    def interrupt(self, reason: str = "user input", keycode: int | None = None) -> None:
-        """Called from the input monitor (on the loop) when the user takes over."""
+    def interrupt(self, reason: str = "user input", keycode: int | None = None, at: float | None = None) -> None:
+        """Called from the input monitor (on the loop) when the user takes over.
+
+        `at` is when the input event occurred on the monitor's monotonic clock;
+        it may arrive after the prompt closed when the loop was busy.
+        """
+        now = time.monotonic() if at is None else at
         if reason == ANSWER_KEY and (
-            self._answering or (keycode in RETURN_KEYCODES and time.monotonic() - self._answered_t < ANSWER_GRACE_S)
+            self._answering or (keycode in RETURN_KEYCODES and now - self._answered_t < ANSWER_GRACE_S)
         ):
             # The user is typing the answer to a terminal confirmation (y,
             # Return), or its Return arrived late: not a takeover. The kill
