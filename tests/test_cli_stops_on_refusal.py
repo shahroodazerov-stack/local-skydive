@@ -100,7 +100,10 @@ def approved_type_line_with_a_key_after_the_prompt(keycode, delay_s):
         # "y" while the prompt is still open.
         holder["monitor"].handle("key_down", 16, tagged=False)
         await asyncio.sleep(0.005)
-        timer = threading.Timer(delay_s, holder["monitor"].handle, ("key_down", keycode, False))
+        # A real event tap stamps the key with the time it was pressed; a
+        # busy CI runner may run this timer late, which must not move the press.
+        pressed_at = time.monotonic() + delay_s
+        timer = threading.Timer(delay_s, holder["monitor"].handle, ("key_down", keycode, False, pressed_at))
         timers.append(timer)
         timer.start()
         return True
