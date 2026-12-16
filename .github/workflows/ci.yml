@@ -132,7 +132,7 @@ jobs:
           [ -n "$tests" ] || { echo "no e2e tests listed"; exit 1; }
           for t in $tests; do
             echo "== $t"
-            e2e --exact "$t" --test-threads=1 --nocapture
+            e2e --exact "$t" --test-threads=1 --nocapture || { code=$?; echo "::error title=Rust Windows E2E failed::${t} exited ${code}"; exit "$code"; }
           done
 
   # The Linux client's real backends against a virtual display, and the
