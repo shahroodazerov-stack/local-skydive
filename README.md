@@ -396,7 +396,7 @@ freefall colab doctor          # profile fields (never the key) and endpoint che
 | L4 24 GB | llama.cpp, Unsloth GGUF | A Q4 quant fits (almost) entirely on the GPU. |
 | T4 16 GB (free) | llama.cpp, Unsloth GGUF | The MoE experts of the first layers stay in CPU RAM (`--n-cpu-moe`, computed from the GGUF headers, raised automatically on out-of-memory). Works, slower per step. High-RAM allows a Q4; the free tier gets a Q3. |
 
-The first llama.cpp run compiles `llama-server` for your GPU (5-12 minutes) and caches it in Google Drive when Drive is mounted. Not yet tried on a real Colab GPU by this fork's author: if a step fails, the bootstrap prints the log tail, and `--backend`, `--quant`, `--n-cpu-moe` and `--llama-server` let you steer it.
+The first llama.cpp run compiles `llama-server` for your GPU (5-12 minutes) and caches it in Google Drive when Drive is mounted. Not yet tried on a real Colab GPU by this fork's author. The exact `llama-server` command line it builds is tested against a real llama.cpp build (CPU, a tiny random MoE model) by `tests/test_colab_llamacpp_live.py`: the key file, the alias, expert offload and Freefall's streaming provider all work there. If a step fails on Colab, the bootstrap prints the log tail, and `--backend`, `--quant`, `--n-cpu-moe` and `--llama-server` let you steer it.
 
 The random tunnel key is saved in `~/.freefall/colab.json` (folder `0700`, file `0600`) and is never printed. Read the full guide: [docs/google-colab-qwen35.md](docs/google-colab-qwen35.md).
 

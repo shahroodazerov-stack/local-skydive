@@ -141,6 +141,7 @@ Each planning step sends one screenshot and waits for Qwen's first command line.
 
 - **The GPU.** An A100 keeps the whole model on the GPU (vLLM); an L4 nearly so; a T4 runs part of the experts on Colab's CPU. That is the biggest factor.
 - **Screenshot size.** Qwen spends roughly one token per 32x32 pixels of screenshot. `max_edge = 1024` in `~/.config/freefall/config.toml` (default 1280) cuts that by about a third; useful on a T4, at some cost on tiny targets.
+- **No memory-mapping for offloaded experts.** When some experts live in CPU RAM, the bootstrap loads them without memory-mapping (`--load-mode none`, or `--no-mmap` on older llama.cpp builds), so llama.cpp can repack them for faster CPU matrix maths. It only passes flags that `llama-server --help` lists.
 - **Thinking off.** It is off by default (`colab_think = false`); turning it on adds seconds per step.
 - **Keep the runtime warm.** The first request after start loads caches; later steps are faster. The system prompt is reused between steps (the screenshot comes last), so llama.cpp and vLLM do not re-read it.
 - **A stable tunnel.** A Cloudflare quick tunnel adds tens of milliseconds; your own named tunnel or Tailscale (`--tunnel-url`) is similar and keeps the URL across restarts.

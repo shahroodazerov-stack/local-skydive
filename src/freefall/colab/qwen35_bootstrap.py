@@ -894,6 +894,7 @@ def llama_argv(
     args: argparse.Namespace,
     ctx: int,
     n_cpu_moe: int,
+    help_text: str = "",
 ) -> list[str]:
     argv = [
         binary,
@@ -932,9 +933,25 @@ def llama_argv(
         "deepseek",
         "--no-webui",
     ]
+    if n_cpu_moe > 0:
+        # Experts in CPU RAM run faster when llama.cpp may repack them, which it
+        # only does for weights it loaded itself rather than memory-mapped.
+        if "--load-mode" in help_text:
+            argv += ["--load-mode", "none"]
+        elif "--no-mmap" in help_text:
+            argv.append("--no-mmap")
     if mmproj is not None:
         argv[3:3] = ["--mmproj", str(mmproj)]
     return argv
+
+
+def llama_help(binary: str) -> str:
+    """llama-server --help, to use only flags this build knows ("" if it will not run)."""
+    try:
+        out = subprocess.run([binary, "--help"], capture_output=True, text=True, timeout=60, check=False)
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    return out.stdout + out.stderr
 
 
 def start_llama(argv: list[str], api_key: str) -> subprocess.Popen:
@@ -993,10 +1010,11 @@ def prepare_llamacpp(args: argparse.Namespace, vram: float) -> tuple[str, Path, 
 def run_llamacpp(args: argparse.Namespace, api_key: str, vram: float) -> tuple[subprocess.Popen, str, int, int]:
     """Start llama-server, adding CPU offload and retrying on out-of-memory."""
     binary, model, mmproj, quant, n_cpu, ctx = prepare_llamacpp(args, vram)
+    help_text = llama_help(binary)
     attempts = 0
     while True:
         attempts += 1
-        proc = start_llama(llama_argv(binary, model, mmproj, args, ctx, n_cpu), api_key)
+        proc = start_llama(llama_argv(binary, model, mmproj, args, ctx, n_cpu, help_text), api_key)
         try:
             wait_healthy(
                 args.port, api_key, args.served_model_name, proc, args.start_timeout, LLAMA_LOG, "llama-server"

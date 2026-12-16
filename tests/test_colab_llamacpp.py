@@ -123,6 +123,27 @@ def test_llama_argv_keeps_key_off_the_command_line(tmp_path):
     assert "--jinja" in argv
     no_vision = boot.llama_argv("/bin/llama-server", tmp_path / "m.gguf", None, args, 8192, 0)
     assert "--mmproj" not in no_vision
+    # Unknown builds get no loading flag at all; only flags --help lists are used.
+    assert "--load-mode" not in argv and "--no-mmap" not in argv
+
+
+def test_llama_argv_turns_off_mmap_only_when_experts_are_offloaded(tmp_path):
+    args = types.SimpleNamespace(port=8000, served_model_name="q")
+    new = "  -lm, --load-mode MODE   model loading mode"
+    old = "  --no-mmap   do not memory-map model"
+    argv = boot.llama_argv("/x", tmp_path / "m.gguf", None, args, 4096, 8, new)
+    assert argv[argv.index("--load-mode") + 1] == "none"
+    assert "--no-mmap" in boot.llama_argv("/x", tmp_path / "m.gguf", None, args, 4096, 8, old)
+    on_gpu = boot.llama_argv("/x", tmp_path / "m.gguf", None, args, 4096, 0, new)
+    assert "--load-mode" not in on_gpu
+
+
+def test_llama_help_is_empty_when_the_binary_cannot_run(tmp_path, monkeypatch):
+    assert boot.llama_help(str(tmp_path / "missing")) == ""
+    monkeypatch.setattr(
+        boot.subprocess, "run", lambda *a, **k: types.SimpleNamespace(stdout="usage --load-mode", stderr="")
+    )
+    assert "--load-mode" in boot.llama_help("/x")
 
 
 def test_cuda_arch_from_nvidia_smi_and_name(monkeypatch):
