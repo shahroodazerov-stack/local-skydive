@@ -552,8 +552,9 @@ async def main_async(args) -> dict:
     from freefall.server import session as session_mod
     from websockets.asyncio.server import serve
 
-    for k in [k for k in os.environ if k.endswith("_API_KEY")]:
-        del os.environ[k]  # nothing in this process can call a model
+    keep = {"FREEFALL_COLAB_API_KEY"} if args.planner == "colab" else set()
+    for k in [k for k in os.environ if k.endswith("_API_KEY") and k not in keep]:
+        del os.environ[k]  # nothing in this process can call a model, except the Qwen server asked for
     scratch = Path(args.scratch).resolve()  # absolute: Freefall trusts only an absolute Codex path
     runs_dir = scratch / f"speed-{args.label}"
     shutil.rmtree(runs_dir, ignore_errors=True)
@@ -572,6 +573,10 @@ async def main_async(args) -> dict:
     if args.planner == "codex-stub":
         exe, codex_settings = make_codex_stub(scratch / "codex-stub")
         overrides.update(provider="chatgpt:", codex_bin=str(exe), data_dir=str(scratch / "codex-stub" / "data"))
+    elif args.planner == "colab":
+        # A real Qwen server (your Colab, or a local llama-server): set
+        # FREEFALL_COLAB_BASE_URL and FREEFALL_COLAB_API_KEY, or `freefall colab connect`.
+        overrides.update(provider="colab:qwen3.5-35b-a3b")
     cfg = load_config(None, overrides)
     cfg.log_sessions = True
     hub = Hub(cfg)
@@ -682,10 +687,11 @@ def main() -> int:
     ap.add_argument("--scratch", default=str(ROOT / ".scratch" / "perf"))
     ap.add_argument(
         "--planner",
-        choices=["fake", "codex-stub"],
+        choices=["fake", "codex-stub", "colab"],
         default="fake",
         help="fake: fake:scripted with --ttft-ms; codex-stub: the chatgpt: provider on tests/codex_stub.py, "
-        "a fresh app-server every run that takes --codex-start-ms to start",
+        "a fresh app-server every run that takes --codex-start-ms to start; colab: the real colab: provider "
+        "(your Qwen server; raise --timeout)",
     )
     ap.add_argument("--codex-start-ms", type=float, default=1500, help="injected app-server start-up (codex-stub)")
     ap.add_argument(
