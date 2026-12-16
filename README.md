@@ -20,6 +20,83 @@
 
 Freefall is a voice and screen agent for macOS that works with any model: OpenAI, Anthropic, Google Gemini, OpenRouter, Qwen3.5-35B-A3B in your own Google Colab runtime, or a model running on your own machine. It streams your screen and your voice, starts acting while you are still talking, and hands quick judgments to a fast decision model so the big model only plans.
 
+## Set it up with an AI agent
+
+Hand this section to a coding agent (Claude Code, Codex, Cursor...) running **in Terminal on your Mac**. It is written so the agent can follow it top to bottom. The agent does every step it can, and stops and asks you at the steps marked **[you]**: only a person can do those (signing in, clicking macOS permission switches, speaking).
+
+> **Agent: read this first.**
+> - Use this repository: `https://github.com/shahroodazerov-stack/local-skydive`. The DMG, Homebrew cask and `install.sh` links further down install the upstream Freefall, which lacks the Colab Qwen, Strata and Gemini voice-mode support this setup needs. Build from source here.
+> - Run every `freefall` command from the clone with the virtual environment active (`source .venv/bin/activate`), or as `.venv/bin/freefall`.
+> - Each step says what success looks like. If a step does not end that way, stop and fix it (the step's doc link has a troubleshooting table) before going on.
+
+**0. Check the Mac.**
+- macOS 14 or later.
+- `xcode-select -p` prints a path. Otherwise run `xcode-select --install` and wait for **[you]** to finish the installer.
+- Python 3.12 or 3.13, or [uv](https://docs.astral.sh/uv/), is installed (`brew install python@3.12` or `brew install uv`). On Python 3.11 or 3.14 the on-device speech model cannot run, and voice mode needs it.
+- The Gemini Mac app is installed and **[you]** are signed in to it.
+- **[you]** are signed in to https://colab.research.google.com in the default browser.
+
+**1. Build Freefall.**
+
+```bash
+git clone https://github.com/shahroodazerov-stack/local-skydive freefall && cd freefall
+make app                       # Python brain in .venv + Freefall.app; ends with "brain installed"
+source .venv/bin/activate
+freefall --help                # lists colab, setup, gemini-link
+```
+
+**2. Start Qwen3.5-35B-A3B in Colab.** Pick one route ([details](docs/google-colab-qwen35.md)).
+
+```bash
+# Route A, Colab MCP: opens a Colab tab in the browser. [you] switch that tab to a GPU runtime
+# (Runtime > Change runtime type: A100, L4 or T4) within 60 seconds. Needs uv.
+freefall colab start --transport stdio
+
+# Route B, notebook: writes a notebook; [you] upload it to Colab, pick a GPU runtime and
+# Run all, then give the agent the URL and key the last cell prints.
+freefall colab notebook --out Freefall_Qwen35_Colab.ipynb
+freefall colab connect --url https://<printed>.trycloudflare.com/v1 --api-key <printed key>
+```
+
+Success: `freefall colab doctor` says the endpoint answers. Optional: `freefall colab bench` measures click accuracy and seconds per step on a drawn test screen (no clicks on your screen). To run Qwen on the Mac with Strata instead of Colab, use `freefall setup --planner strata` ([Strata](docs/strata.md)).
+
+**3. Configure.**
+
+```bash
+freefall setup                 # Qwen in Colab plans, Gemini Link + voice mode on, downloads the
+                               # on-device speech model (~670 MB) if missing, then checks everything
+freefall speech-model status   # parakeet:v3 installed
+```
+
+Success: setup's checks end without a failure. A failed check prints its fix.
+
+**4. Teach Gemini once.**
+
+```bash
+freefall gemini-link prime     # copies one paragraph to the clipboard
+```
+
+**[you]** paste it into a new chat in the Gemini Mac app and send it.
+
+**5. Open the app and grant permissions.**
+
+```bash
+open app/build/Freefall.app
+```
+
+**[you]** follow onboarding: allow **Accessibility**, **Screen Recording** and **Microphone** for Freefall in System Settings > Privacy & Security. macOS asks for each one, and the agent cannot click these switches. Then in Freefall, open **Settings > Voice**, select **Parakeet v3** as the speech model and turn on **Gemini voice mode**. If onboarding asks for a model, keep the one `freefall setup` chose (Colab Qwen).
+
+**6. Verify.**
+
+```bash
+freefall gemini-link check           # with a Gemini chat window open: "Gemini app: running" and text read
+freefall gemini-link check --voice   # [you] say "Freefall, open Safari" within 30 seconds
+```
+
+Success: the second command prints `OK: voice mode works. Saying this to Gemini voice mode would run: open Safari`. It runs nothing on screen. If it prints anything else, the line before it says why (microphone permission, input device, wake word or speech model). Fix that and run it again.
+
+**7. Use it.** **[you]** open the Gemini app, start voice mode and say **"Freefall"**. After the short sound, say what to do (*"open Safari and search for the weather in Paris"*), or say it in one go (*"Freefall, open Notes and write a shopping list"*). *"Freefall, stop"* or pressing Esc twice stops it. If Gemini is still talking loudly through the speakers, wait for it to finish or use headphones; see [Gemini Link](docs/gemini-link.md).
+
 ## Quick start: Qwen in your Colab + the Gemini desktop app
 
 The setup this fork is built around: **Qwen3.5-35B-A3B running in your own Google Colab** plans and sees the screen, and **the Gemini desktop app on your Mac**, signed in with your own Google account, is the voice you talk to. No Antigravity quota and no model API key.
@@ -44,6 +121,8 @@ Restart the Freefall app. Now, in the Gemini app (Option+Space or Option+Shift+S
 
 ## Install
 
+These downloads are the upstream Freefall builds and do not include this fork's Colab Qwen, Strata and Gemini voice mode. For those, build from source (below, or [Set it up with an AI agent](#set-it-up-with-an-ai-agent)).
+
 macOS 14 or later. Windows and Linux are in preview: a Windows MSI (not signed yet) and a Linux AppImage are on the [releases page](https://github.com/walidboulanouar/freefall/releases).
 
 <p>
@@ -65,7 +144,7 @@ brew install --cask walidboulanouar/freefall/freefall
 From source (needs the Command Line Tools, `xcode-select --install`, no Xcode, and Python 3.11+ or [uv](https://docs.astral.sh/uv/)):
 
 ```bash
-git clone https://github.com/walidboulanouar/freefall && cd freefall
+git clone https://github.com/shahroodazerov-stack/local-skydive freefall && cd freefall
 make app                      # Python brain in .venv + Freefall.app, one command
 open app/build/Freefall.app
 ```
