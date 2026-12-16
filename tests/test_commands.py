@@ -102,4 +102,9 @@ def test_click_label_after_the_point_is_ignored():
     assert cmd('click 750 534 left "Save"').args["button"] == "left"
     assert cmd("click 10 20 right Don't Save").args == {"x": 10, "y": 20, "button": "right", "count": 1}
     assert cmd("click 10 20 double").args["count"] == 2
+    one = cmd("click 615 110 left 1")  # Qwen3.5-35B-A3B's own habit
+    assert one.args == {"x": 615, "y": 110, "button": "left", "count": 1} and one.raw == "click 615 110 left"
+    assert cmd("click 5 6 right 2").args["count"] == 2
+    for line in ("click 1 2 3", "click 1 2 left 4", "click 1 2 left 1 1"):
+        assert isinstance(parse_line(line), Rejected), line
     assert cmd("click 10 20 left twice").args["count"] == 2

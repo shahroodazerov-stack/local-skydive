@@ -483,11 +483,15 @@ def parse_line(
         button = "right" if verb_raw in {"rightclick", "right_click"} else "left"
         count = 1
         loose = False  # a count word or a label: send the clients a canonical line
+        prev = ""
         for t in tokens[2:]:
             tl = t.lower()
             loose = loose or tl not in {"left", "right", "middle"} and not re.fullmatch(r"x[1-3]", tl)
+            after_button, prev = prev in {"left", "right", "middle"}, tl
             if tl in {"left", "right", "middle"}:
                 button = tl
+            elif after_button and tl in {"1", "2", "3"}:
+                count = int(tl)  # "click 615 110 left 1", as Qwen3.5-35B-A3B writes it
             elif re.fullmatch(r"x[1-3]", tl):
                 count = int(tl[1:])
             elif tl in _CLICK_COUNT_WORDS:

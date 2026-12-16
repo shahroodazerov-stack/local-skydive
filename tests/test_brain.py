@@ -58,6 +58,17 @@ def test_lines_after_done_never_run():
     assert not any(e.kind == "unicode" for e in backend.posted)
 
 
+def test_done_after_a_rejected_line_does_not_end_the_task():
+    # A model's click was rejected; its "done" in the same reply must not
+    # end the run as if the click had happened.
+    brain, provider, backend, _ = make(['click 10 10 shift\ndone "clicked"\n', 'click 10 10\ndone "ok"\n'])
+    result = asyncio.run(brain.run("test"))
+    assert result.status == "done" and len(provider.calls) == 2
+    assert [e.kind for e in backend.posted].count("mouse_down") == 1
+    second_prompt = str(provider.calls[1])
+    assert "was rejected" in second_prompt
+
+
 def test_cancelled_run_releases_held_input():
     brain, provider, backend, _ = make("hold shift\n" + "x" * 2000 + "\n", delay=0.01)
 

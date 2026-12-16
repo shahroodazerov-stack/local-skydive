@@ -1322,9 +1322,10 @@ class Brain:
         text_parts: list[str] = []
 
         done_queued = False
+        rejected_line: str | None = None
 
         def handle(parsed: list, now: float, ls: float | None) -> None:
-            nonlocal n_cmds, done_queued
+            nonlocal n_cmds, done_queued, rejected_line
             pt = getattr(self.provider, "timing", None)
             headers_t = _mono_to_session(self.clock, getattr(pt, "headers_at", None))
             for p in parsed:
@@ -1337,6 +1338,14 @@ class Brain:
                     self.print(f"rejected: {p.raw!r} ({p.reason})")
                     self.feedback.append(f"rejected {p.raw!r}: {p.reason}")
                     self._log("rejected", raw=p.raw, reason=p.reason)
+                    rejected_line = rejected_line or p.raw
+                    continue
+                if p.verb == "done" and rejected_line is not None:
+                    # "click ... (rejected)" then "done": nothing was done, so
+                    # the task is not finished. The next turn sees why.
+                    self.print(f"ignored done: {rejected_line!r} was rejected")
+                    self.feedback.append(f"Your done was ignored: {rejected_line!r} was rejected and did not run.")
+                    self._log("done_after_rejected", turn=turn, rejected=rejected_line)
                     continue
                 n_cmds += 1
                 t = ActionTiming(
