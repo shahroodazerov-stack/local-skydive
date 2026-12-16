@@ -376,6 +376,19 @@ struct SettingsView: View {
                     .font(T.callout).foregroundStyle(P.ink2)
             }
             SpeechRecognitionSection(state: state)
+            Section(header: FormHeader("Gemini voice mode")) {
+                Toggle(isOn: Binding(get: { state.geminiVoice }, set: { on in state.setGeminiVoice(on) })) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Say \u{201C}Freefall\u{201D} to Gemini")
+                        Text("Open the Gemini app, start voice mode and say \u{201C}Freefall\u{201D}, then what to do, or all at once: \u{201C}Freefall, open Safari and search for the weather\u{201D}. Freefall hears it on this Mac's microphone with the speech model above and does it on your Mac; a short sound means it heard you. \u{201C}Freefall, stop\u{201D} stops it. Everything else you say to Gemini is transcribed on this Mac and dropped.")
+                            .font(T.callout).foregroundStyle(P.ink2)
+                    }
+                }
+                if state.geminiVoice && state.speechModel.isEmpty {
+                    Text("Download a speech model above first (Parakeet is recommended): Freefall only listens with a model on this Mac.")
+                        .font(T.callout).foregroundStyle(P.cutaway)
+                }
+            }
             Section(header: FormHeader("Spoken replies")) {
                 Toggle(isOn: $state.voiceOn) {
                     VStack(alignment: .leading, spacing: 2) {

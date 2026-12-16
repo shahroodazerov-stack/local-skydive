@@ -151,6 +151,39 @@ def check_listen(cfg: Any, out: Callable[[str], None]) -> bool:
     return _check("Listening", True, f'hears "Freefall, ..." on the microphone with {spec}, on this Mac', out)
 
 
+def ensure_speech_model(args: Any, out: Callable[[str], None]) -> None:
+    """Download the listener's on-device speech model if it is missing.
+
+    Voice mode is the point of Gemini Link: saying "Freefall" to Gemini must
+    work after setup, without a second step. Only downloads; never raises.
+    """
+    from .audio import local_speech
+    from .config import Config, load_config
+    from .gemini_link import listen_stt
+
+    try:
+        path = Path(args.config).expanduser() if args.config else None
+        cfg = Config() if path is not None and not path.exists() else load_config(path)
+        spec, _why = listen_stt(cfg)
+        if spec not in local_speech.MODELS or local_speech.installed(spec):
+            return
+        if not (local_speech.python_supported() and local_speech.runtime_available()):
+            return  # check_listen explains what is missing
+        size = sum(n for _, n, _ in local_speech.MODELS[spec].files.values()) / 1e6
+        out(f"Downloading the on-device speech model {spec} ({size:.0f} MB) so Freefall can hear you...")
+        shown = [-1]
+
+        def progress(p: float) -> None:
+            if int(p * 10) > shown[0]:
+                shown[0] = int(p * 10)
+                out(f"  {int(p * 100)}%")
+
+        local_speech.install(spec, progress)
+        out(f"  {spec} ready")
+    except Exception as exc:
+        out(f"  could not download the speech model: {exc} (retry: freefall speech-model install parakeet:v3)")
+
+
 def _max_edge_is_default(args: Any) -> bool:
     """True unless the user already chose a screenshot size of their own."""
     from .config import Config, load_config
@@ -181,8 +214,7 @@ def cmd_setup(args: Any) -> int:
         values["gemini_link_wake"] = args.wake
     if args.local_voice:
         values["stt"] = "parakeet:v3"
-    if args.listen:
-        values["gemini_link_listen"] = True
+    values["gemini_link_listen"] = bool(args.listen)
     if values and not args.check_only:
         try:
             path = write_settings(values, Path(args.config).expanduser() if args.config else None)
@@ -201,11 +233,15 @@ def cmd_setup(args: Any) -> int:
         ok = bool(check_strata(args, out)) and ok
     if values.get("gemini_link", False) or args.check_only:
         ok = bool(check_gemini(out)) and ok
-    if values.get("gemini_link_listen", False):
-        from .config import load_config
+    if values.get("gemini_link_listen", False) and values.get("gemini_link", False):
+        from .config import Config, load_config
 
+        if not args.check_only and not getattr(args, "no_download", False):
+            ensure_speech_model(args, out)
+
+        path = Path(args.config).expanduser() if args.config else None
         try:
-            cfg = load_config(Path(args.config).expanduser() if args.config else None)
+            cfg = Config() if path is not None and not path.exists() else load_config(path)
         except Exception as exc:
             out(f"error: could not read the config back: {exc}")
             return 1
@@ -237,10 +273,19 @@ def add_parser(sub: Any) -> Any:
     link.add_argument("--no-gemini-link", dest="gemini_link", action="store_false")
     p.add_argument("--wake", default="", help="comma-separated wake words for Gemini Link")
     p.add_argument("--local-voice", action="store_true", help="also use on-device speech-to-text (parakeet:v3)")
-    p.add_argument(
+    listen = p.add_mutually_exclusive_group()
+    listen.add_argument(
         "--listen",
+        dest="listen",
         action="store_true",
-        help='Gemini Link also hears "Freefall, ..." on the microphone (for Gemini voice mode; on-device speech model)',
+        default=True,
+        help='hear "Freefall" on the microphone while you talk to Gemini voice mode (default; on-device speech model)',
+    )
+    listen.add_argument("--no-listen", dest="listen", action="store_false", help="do not use the microphone")
+    p.add_argument(
+        "--no-download",
+        action="store_true",
+        help="do not download the on-device speech model the listener needs (about 670 MB)",
     )
     p.add_argument("--config", default="", help="config file to write (default ~/.config/freefall/config.toml)")
     p.add_argument("--check-only", action="store_true", help="only run the checks; change nothing")

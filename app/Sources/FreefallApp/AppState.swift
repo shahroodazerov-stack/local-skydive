@@ -226,6 +226,8 @@ final class AppState: ObservableObject {
     var openUpdate: () -> Void = {}
     /// "Voice stays on this Mac": speech-to-text on a local Whisper server (README: Voice that stays on your Mac).
     @Published var voiceLocal: Bool { didSet { defaults.set(voiceLocal, forKey: "voiceLocal") } }
+    /// Gemini voice mode: say "Freefall" to the Gemini app, then the task (Settings > Voice).
+    @Published var geminiVoice: Bool { didSet { defaults.set(geminiVoice, forKey: "geminiVoice") } }
     /// Spoken language, ISO 639-1 ("" = detect).
     @Published var voiceLanguage: String { didSet { defaults.set(voiceLanguage, forKey: "voiceLanguage") } }
     /// How much pointer motion counts as "you took control" in Drive and Dry-run.
@@ -402,6 +404,7 @@ final class AppState: ObservableObject {
         autoStartBrain = d.object(forKey: "autoStartBrain") as? Bool ?? true
         updateDaily = d.bool(forKey: "updateDailyCheck")  // off unless turned on
         voiceLocal = d.bool(forKey: "voiceLocal")
+        geminiVoice = d.bool(forKey: "geminiVoice")
         voiceLanguage = d.string(forKey: "voiceLanguage") ?? ""
         // Answers are written on screen; speaking them is opt-in (off until turned on).
         voiceOn = d.object(forKey: "voiceOn") as? Bool ?? false
@@ -441,7 +444,9 @@ final class AppState: ObservableObject {
     /// The voice is set to stay on this Mac: the Whisper server or a speech
     /// model downloaded in Settings > Voice. Live, which streams the mic, stays off.
     var voiceKeptLocal: Bool { voiceLocal || !speechModel.isEmpty }
-    var brainArguments: [String] { BrainLaunch.Voice(local: voiceLocal, language: voiceLanguage, model: speechModel).serveArguments }
+    var brainArguments: [String] {
+        BrainLaunch.Voice(local: voiceLocal, language: voiceLanguage, model: speechModel, geminiVoice: geminiVoice).serveArguments
+    }
 
     /// What the connected brain says about its speech-to-text
     /// (`session.created.voice_local`); nil before it says so or for an older brain.
@@ -454,6 +459,11 @@ final class AppState: ObservableObject {
 
     /// "Voice stays on this Mac" turned on or off: Live streams the microphone
     /// to its model, so turning it on ends Live; then restart our brain.
+    func setGeminiVoice(_ on: Bool) {
+        geminiVoice = on
+        brainSettingsChanged()  // the brain we start gets --gemini-voice (or loses it)
+    }
+
     func setVoiceLocal(_ on: Bool) {
         voiceLocal = on
         if on && live { endLive(notify: true) }

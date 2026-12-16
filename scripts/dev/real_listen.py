@@ -14,10 +14,11 @@ and checks that every request, and nothing else, becomes a task.
     curl -L $B/tts-models/vits-piper-en_GB-alan-low.tar.bz2 | tar -xj
     cd .. && /tmp/asr/bin/python scripts/dev/real_listen.py models
 
-Results on Linux, 4 CPU threads (the voices vary a little between runs): 29 to
-32 of 32 requests caught (a miss was the wake word garbled beyond recognition,
-"Pre-fa can you ..."), 0 of 28 other sentences fired, transcription about
-140 ms per sentence.
+Results on Linux, 4 CPU threads (the voices vary a little between runs): 43 to
+44 of 44 requests caught, including "Freefall." or "Hey Freefall." said alone
+with the request as the next sentence, 0 of 40 other sentences fired,
+transcription about 150 ms per sentence. (Before the wake word could be said
+alone and "Three fall" was read as a misheard "Freefall": 29 to 32 of 32.)
 """
 
 import asyncio
@@ -75,6 +76,12 @@ PHRASES = [
     ("Skyline views from the hotel were amazing.", None),
     ("Freefall can you open the calendar?", "can you open the calendar"),
     ("Okay Freefall, take a screenshot.", "take a screenshot"),
+    # The wake word alone, then the request as the next sentence (Gemini voice mode).
+    ("Freefall.", None),
+    ("Open the calendar.", "open the calendar"),
+    ("What's the weather like tomorrow?", None),
+    ("Hey Freefall.", None),
+    ("Mute the volume please.", "mute the volume please"),
 ]
 
 

@@ -30,14 +30,17 @@ freefall colab start                 # through Google Colab MCP; or:
 freefall colab notebook --out Freefall_Qwen35_Colab.ipynb   # run it in Colab, then:
 freefall colab connect --url https://<printed>.trycloudflare.com/v1 --api-key <printed key>
 
-# 2. Make Qwen the planner and turn on Gemini Link (writes ~/.config/freefall/config.toml, then checks everything)
+# 2. Make Qwen the planner and turn on Gemini voice mode (writes ~/.config/freefall/config.toml,
+#    downloads the on-device speech model if needed, then checks everything)
 freefall setup
 
 # 3. Teach Gemini once to hand Mac tasks to Freefall (copies one paragraph to the clipboard)
 freefall gemini-link prime
 ```
 
-Restart the Freefall app. Now, in the Gemini app (Option+Space or Option+Shift+Space), say or type **"Freefall, open Safari and search for the weather"**, or just ask Gemini to do something on your Mac: Gemini answers `FREEFALL: <task>`, Freefall picks it up within about a second and Qwen does the clicking, under the same safety gate, modes and Esc-twice stop. "Freefall, stop" stops it. In Gemini voice mode, if your Gemini app shows no live transcript, add `freefall setup --listen` (after `freefall speech-model install parakeet:v3`): Freefall then hears "Freefall, ..." on the microphone too, transcribed on the Mac. Without the app, run `freefall gemini-link --provider colab:qwen3.5-35b-a3b` next to `freefall serve`. Details: [Gemini Link](docs/gemini-link.md) and [Qwen in Colab](docs/google-colab-qwen35.md).
+**Then, with your voice:** open the Gemini app, start voice mode and say **"Freefall"**. A short sound means Freefall heard you; now say what to do, e.g. *"open Safari and search for the weather in Paris"*. Or say it in one go: *"Freefall, open Notes and write a shopping list"*. Freefall hears it on your Mac's microphone (transcribed on the Mac, nothing else you say to Gemini is kept), and Qwen does it on your screen. *"Freefall, stop"* stops it. In the Mac app the same switch is **Settings > Voice > Gemini voice mode** (download a speech model in the same pane first).
+
+Restart the Freefall app. Now, in the Gemini app (Option+Space or Option+Shift+Space), say or type **"Freefall, open Safari and search for the weather"**, or just ask Gemini to do something on your Mac: Gemini answers `FREEFALL: <task>`, Freefall picks it up within about a second and Qwen does the clicking, under the same safety gate, modes and Esc-twice stop. "Freefall, stop" stops it. Freefall listens on the microphone by default after `freefall setup` (`--no-listen` turns that off), so voice mode works whether or not the Gemini app shows a transcript. Without the app, run `freefall gemini-link --provider colab:qwen3.5-35b-a3b` next to `freefall serve`. Details: [Gemini Link](docs/gemini-link.md) and [Qwen in Colab](docs/google-colab-qwen35.md).
 
 ## Install
 

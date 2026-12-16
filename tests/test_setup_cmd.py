@@ -1,7 +1,17 @@
+import pytest
+
+from freefall.setup import ensure_speech_model as real_ensure_speech_model
 import tomllib
 
 from freefall import setup as st
 from freefall.cli import main
+
+
+@pytest.fixture(autouse=True)
+def _no_microphone_setup(monkeypatch):
+    # Setup turns on listening by default; these tests never download a model.
+    monkeypatch.setattr(st, "ensure_speech_model", lambda args, out: None)
+    monkeypatch.setattr(st, "check_listen", lambda cfg, out: True)
 
 
 def test_set_top_level_replaces_in_place_and_keeps_tables():
@@ -37,6 +47,7 @@ def test_setup_writes_config_and_reports_missing_pieces(tmp_path, capsys, monkey
         "decider": "local",
         "gemini_link": True,
         "gemini_link_wake": "jarvis",
+        "gemini_link_listen": True,
     }
     out = capsys.readouterr().out
     assert "Colab Qwen: missing" in out and "gemini-link prime" in out
@@ -55,3 +66,37 @@ def test_check_colab_without_profile(monkeypatch, tmp_path):
     lines = []
     assert st.check_colab(lines.append) is False
     assert "freefall colab start" in lines[0]
+
+
+def test_setup_downloads_the_listeners_speech_model_once(tmp_path, monkeypatch):
+    import argparse
+
+    from freefall.audio import local_speech
+
+    have = {"parakeet:v3": False}
+    installs = []
+    monkeypatch.setattr(local_speech, "installed", lambda spec: have.get(spec, False))
+    monkeypatch.setattr(local_speech, "python_supported", lambda: True)
+    monkeypatch.setattr(local_speech, "runtime_available", lambda: True)
+
+    def install(spec, progress):
+        installs.append(spec)
+        for p in (0.0, 0.5, 1.0):
+            progress(p)
+        have[spec] = True
+
+    monkeypatch.setattr(local_speech, "install", install)
+    args = argparse.Namespace(config=str(tmp_path / "c.toml"))
+    lines: list[str] = []
+    real_ensure_speech_model(args, lines.append)
+    real_ensure_speech_model(args, lines.append)
+    assert installs == ["parakeet:v3"]
+    assert "Downloading the on-device speech model parakeet:v3" in lines[0] and lines[-1].endswith("ready")
+
+
+def test_setup_turns_listening_on_by_default_and_off_on_request(tmp_path):
+    cfg = tmp_path / "c.toml"
+    main(["setup", "--config", str(cfg), "--planner", ""])
+    assert tomllib.loads(cfg.read_text())["gemini_link_listen"] is True
+    main(["setup", "--config", str(cfg), "--planner", "", "--no-listen"])
+    assert tomllib.loads(cfg.read_text())["gemini_link_listen"] is False

@@ -46,6 +46,9 @@ def _config_from_args(args) -> Config:
         "runs_dir": getattr(args, "runs_dir", None),
         "pointer": getattr(args, "pointer", None),
     }
+    if getattr(args, "gemini_voice", False):
+        # The app's Settings > Voice > Gemini voice mode: say "Freefall" to Gemini.
+        overrides.update(gemini_link=True, gemini_link_listen=True)
     cfg = load_config(getattr(args, "config", None), overrides)
     from .audio.stt import normalize_language
 
@@ -1363,6 +1366,11 @@ def build_parser() -> argparse.ArgumentParser:
     serve.add_argument("--stt-language", metavar="CODE", help=STT_LANGUAGE_HELP)
     serve.add_argument("--runs-dir", help="write a JSONL timing log per app session here (local only)")
     serve.add_argument("--pointer", help="pointer lane for `point` lines: dexter or dexter:ws://host:port/ws")
+    serve.add_argument(
+        "--gemini-voice",
+        action="store_true",
+        help='Gemini voice mode: say "Freefall" to the Gemini app, then what to do (Gemini Link + microphone)',
+    )
     serve.set_defaults(func=cmd_serve)
     speech = sub.add_parser("speech-model", help="on-device speech-to-text: download, check or remove the model")
     speech.add_argument("action", choices=["install", "status", "remove"])

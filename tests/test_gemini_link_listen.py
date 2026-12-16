@@ -107,6 +107,13 @@ def make_link(reader=None, clock=None):
     return link, submitted, stops, said
 
 
+@pytest.fixture(autouse=True)
+def _quiet_cues(monkeypatch):
+    cues: list[str] = []
+    monkeypatch.setattr(gl, "play_cue", cues.append)
+    return cues
+
+
 def test_only_wake_word_utterances_become_tasks():
     link, submitted, _, said = make_link()
     stt = ScriptedSTT("What's the weather like in Paris?", "Freefall, open Safari.", "[BLANK_AUDIO]")
@@ -320,7 +327,7 @@ def test_setup_listen_saves_and_checks(tmp_path, monkeypatch, capsys):
 
     monkeypatch.setattr(local_speech, "problem", lambda spec: None)
     path = tmp_path / "config.toml"
-    main(["setup", "--planner", "", "--no-gemini-link", "--listen", "--config", str(path)])
+    main(["setup", "--planner", "", "--listen", "--no-download", "--config", str(path)])
     out = capsys.readouterr().out
     assert "gemini_link_listen = true" in path.read_text()
     assert "Listening" in out and "parakeet:v3" in out
@@ -411,3 +418,84 @@ def test_typed_text_still_needs_the_separator():
     # On screen, "Freefall open Notes" with no comma stays prose; only the mic is lenient.
     assert TriggerParser().parse_line("Freefall open the downloads folder") is None
     assert TriggerParser().parse_line("Freeful, open Notes") is None
+
+
+# ------------------------------------------- "Freefall" ... then the request
+def test_wake_word_alone_then_the_request(_quiet_cues):
+    link, submitted, _, said = make_link()
+    stt = ScriptedSTT("Freefall.", "Open Safari and search for the weather.")
+    mic = MicTriggers(stt, TriggerParser(), link.offer, say=said.append)
+    asyncio.run(mic.run(chunks_of(speech(2))))
+    assert submitted == ["Open Safari and search for the weather"]
+    assert _quiet_cues == ["armed", "accepted"]
+    assert any('heard "Freefall"' in s for s in said)
+
+
+@pytest.mark.parametrize("wake", ["Freefall.", "Hey Freefall", "Free fall?", "Freeful.", "Okay, Freefall!", "Skydive."])
+def test_misheard_or_greeted_wake_word_alone_arms_the_listener(wake):
+    assert TriggerParser().is_wake_only(wake)
+
+
+@pytest.mark.parametrize("text", ["Free", "Freefall is great", "Football.", "Hey there", "", "Fall."])
+def test_other_short_sentences_do_not_arm_it(text):
+    assert not TriggerParser().is_wake_only(text)
+
+
+def test_the_follow_up_window_closes():
+    link, submitted, _, _ = make_link()
+    t = Clock()
+    mic = MicTriggers(ScriptedSTT(), TriggerParser(), link.offer, clock=t, say=lambda m: None)
+
+    async def go():
+        mic.stt.texts = ["Freefall.", "What's for dinner tonight?"]
+        t.t = 0.0
+        await mic.utterance(tone(0.6), RATE)
+        t.t = 9.0  # after LISTEN_FOLLOW_UP_S
+        await mic.utterance(tone(0.6), RATE)
+        mic.stt.texts = ["Freefall", "open Notes", "and also open Mail"]
+        t.t = 20.0
+        await mic.utterance(tone(0.6), RATE)
+        t.t = 22.0
+        await mic.utterance(tone(0.6), RATE)
+        t.t = 23.0  # the window closed with the task: this is talk to Gemini
+        await mic.utterance(tone(0.6), RATE)
+
+    asyncio.run(go())
+    assert submitted == ["open Notes"]
+
+
+def test_stop_after_the_wake_word_stops():
+    link, submitted, stops, _ = make_link()
+    mic = MicTriggers(ScriptedSTT("Freefall.", "Stop."), TriggerParser(), link.offer, say=lambda m: None)
+    asyncio.run(mic.run(chunks_of(speech(2))))
+    assert stops and not submitted
+
+
+def test_serve_gemini_voice_turns_on_the_link_and_the_microphone(tmp_path):
+    import argparse
+
+    from freefall.cli import _config_from_args
+
+    args = argparse.Namespace(config=str(tmp_path / "none.toml"), gemini_voice=True)
+    (tmp_path / "none.toml").write_text("")
+    cfg = _config_from_args(args)
+    assert cfg.gemini_link is True and cfg.gemini_link_listen is True
+    args.gemini_voice = False
+    assert _config_from_args(args).gemini_link_listen is False
+
+
+@pytest.mark.parametrize(
+    "heard,task",
+    [("Three fall stop.", "stop"), ("Three fall, open Mail.", "open Mail"), ("Tree fall open Notes", "open Notes")],
+)
+def test_a_misheard_first_half_with_a_clear_fall_still_counts(heard, task):
+    trig = TriggerParser().parse_spoken(heard)
+    assert trig is not None and (trig.stop if task == "stop" else trig.task == task)
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["Three fall is coming", "Free for all tonight", "The tree fell down", "Three falls in a row", "Three ball game"],
+)
+def test_near_misses_that_are_ordinary_speech_do_not_count(text):
+    assert TriggerParser().parse_spoken(text) is None

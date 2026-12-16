@@ -56,21 +56,24 @@ Rules that keep it predictable:
 
 Gemini Link reads the text Gemini shows. In typed chat, and in voice conversations whose transcript appears in the window, your words and Gemini's `FREEFALL:` lines are both visible and both work.
 
-Some versions of the Gemini app show no transcript during a voice session. For those, turn on **listening**: Gemini Link then also hears "Freefall, ..." on the Mac's microphone while you talk to Gemini. macOS lets Gemini and Freefall use the microphone at the same time.
+Freefall also **listens**: it hears "Freefall" on the Mac's microphone while you talk to Gemini, so voice mode works whether or not your Gemini app shows a transcript. macOS lets Gemini and Freefall use the microphone at the same time. `freefall setup` turns this on and downloads the on-device speech model (`parakeet:v3`, about 0.6 GB) if it is missing; `--no-listen` leaves the microphone alone. In the Mac app: **Settings > Voice**, download a speech model, then turn on **Gemini voice mode**.
 
-```bash
-freefall speech-model install parakeet:v3   # once: an on-device speech model (about 0.6 GB)
-freefall setup --listen                     # gemini_link_listen = true, then checks it
-```
+The flow:
+
+1. Open the Gemini app and start voice mode.
+2. Say **"Freefall"**. A short sound (Tink) means Freefall heard it and is waiting for the next 8 seconds.
+3. Say what to do: *"open Safari and search for the weather in Paris"*. A second sound (Pop) means the task went to Freefall, and it starts on your screen.
+
+Or say it in one breath: *"Freefall, open Notes and write a shopping list"*. *"Freefall, stop"* (or "Freefall" ... "stop") stops a running task at once. Gemini, primed once with `freefall gemini-link prime`, just says "On it" instead of answering the request itself.
 
 How it behaves:
 
-- **Only wake-word sentences count.** Each thing you say is transcribed on the Mac and dropped unless it starts with a wake word. "Freefall, open Safari" starts a task, and "Freefall, stop" stops one at once.
+- **Only wake-word sentences count.** Each thing you say is transcribed on the Mac and dropped unless it starts with a wake word, or follows "Freefall" said on its own within 8 seconds. "Freefall, open Safari" starts a task, and "Freefall, stop" stops one at once.
 - **Nothing leaves the Mac.** The listener hears everything said near the Mac, so it refuses any speech-to-text that runs in the cloud. It uses `gemini_link_stt`, or your `stt` if that runs on this Mac, or else `parakeet:v3`. Any on-device model works: `parakeet:v3`, `canary:180m-flash`, `whisper:small`, `whisper:turbo` or a loopback `whisper-local` server.
 - **One request runs once.** When the same request is also seen in Gemini's window, or Gemini reads it back aloud through the speakers, the duplicate is dropped.
 - **It is fast.** It waits only for you to stop talking (about half a second) plus the transcription, about 0.15 s with Parakeet on a laptop CPU. It does not wait for Gemini's window to settle.
 - **It forgives speech-to-text.** Spoken, "Freefall open Notes" works without the comma, and a misheard "Freeful" or "Free fall" still counts. "Freefall is great" and "free fall in physics class" do not. For the best results, make a tiny pause after "Freefall".
-- **Tested with real speech recognition.** `scripts/dev/real_listen.py` speaks 16 sentences in two voices at two speeds through the VAD, Parakeet v3 and the parser. Across runs, 29 to 32 of 32 requests were caught and 0 of 28 other sentences fired.
+- **Tested with real speech recognition.** `scripts/dev/real_listen.py` speaks 21 sentences in two voices at two speeds through the VAD, Parakeet v3 and the parser, including "Freefall." and "Hey Freefall." said alone with the request as the next sentence. Across runs, 43 to 44 of 44 requests were caught and 0 of 40 other sentences fired; transcription took about 0.15 s per sentence.
 - **It needs the Microphone permission** for the process that runs Freefall: the Freefall app (which already asks for it for push to talk), or your terminal for `freefall gemini-link --listen`. It needs neither Accessibility nor Screen Recording, so it starts even while the screen reader is still waiting for them.
 
 ## How it reads Gemini
@@ -88,7 +91,7 @@ How it behaves:
 | `gemini_link_source` | `--source` | `auto` | `auto`, `ax` or `ocr` |
 | `gemini_link_wake` | `--wake` | `freefall, free fall, skydive, sky dive` | comma-separated wake words |
 | `gemini_link_refocus` | `--no-refocus` | `true` | bring back the app you were using before each task |
-| `gemini_link_listen` | `--listen` | `false` | also hear "Freefall, ..." on the microphone (voice mode without a transcript) |
+| `gemini_link_listen` | `--listen` / `--no-listen` | `false` (`freefall setup` turns it on) | hear "Freefall" on the microphone (voice mode); `freefall serve --gemini-voice` and the app's Gemini voice mode switch turn on the link and this |
 | `gemini_link_stt` | `--stt` | `""` | on-device speech model for listening; `""` = `stt` if it runs on this Mac, else `parakeet:v3` |
 | | `--settle` | `0.8` | seconds a line must hold still |
 | | `--poll` | `0.35` | seconds between reads (slower automatically for huge chats) |

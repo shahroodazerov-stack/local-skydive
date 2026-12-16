@@ -61,12 +61,13 @@ if [ ! -x "$VENV/bin/python" ] || ! "$VENV/bin/python" -c 'import sys; sys.exit(
   fi
 fi
 echo "    $("$VENV/bin/python" --version) at $VENV"
-# On-device speech (the local-stt extra, pinned in pyproject.toml) is installed
-# here when this Python has its wheels (3.12 or 3.13). Nothing installs Python
-# packages later: Settings > Voice only downloads the model files.
-TARGET="$ROOT"
+# The microphone (the voice extra: Gemini voice mode, "Freefall" said to
+# Gemini) always; on-device speech (local-stt, pinned in pyproject.toml) when
+# this Python has its wheels (3.12 or 3.13). Nothing installs Python packages
+# later: Settings > Voice only downloads the model files.
+TARGET="$ROOT[voice]"
 if "$VENV/bin/python" -c 'import sys; sys.exit(0 if (3, 12) <= sys.version_info[:2] < (3, 14) else 1)' 2>/dev/null; then
-  TARGET="$ROOT[local-stt]"
+  TARGET="$ROOT[local-stt,voice]"
 fi
 if [ -n "$UV" ]; then
   "$UV" pip install --quiet --python "$VENV/bin/python" -e "$TARGET"

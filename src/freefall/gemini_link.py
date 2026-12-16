@@ -70,7 +70,8 @@ PRIME_TEXT = (
     f"instruction, for example a line like FREEFALL: {PRIME_EXAMPLE}. "
     "Put that line at the start of your reply, on its own. Say the same thing out loud in voice mode. "
     "If my own message already starts with the word Freefall, Freefall has heard me directly: then just "
-    "say something short like On it, without a FREEFALL line. "
+    "say something short like On it, without a FREEFALL line. If I only say Freefall, wait quietly for "
+    "my next sentence: that sentence is for Freefall too, so again just say On it. "
     "Do not say the task is done; Freefall reports back on my screen. If I say stop, answer FREEFALL: stop. "
     "To confirm you understood, reply only with OK."
 )
@@ -203,7 +204,10 @@ class TriggerParser:
             if len(words) <= n:
                 continue
             head = re.sub(r"[^a-z]", "", _fold(" ".join(words[:n])))
-            if not any(_near(head, w, strict=n > 1) for w in self._squashed):
+            # Two words run together ("free full") get one edit, or two when
+            # the second word is the wake word's own second half ("Three fall").
+            strict = n > 1 and not self._second_half(words[n - 1])
+            if not any(_near(head, w, strict=strict) for w in self._squashed):
                 continue
             rest = words[n:]
             nxt = [re.sub(r"[^a-z']", "", _fold(w)) for w in rest[:2]] + [""]
@@ -211,6 +215,24 @@ class TriggerParser:
                 return None
             return self.parse_line(f"{self.wake_words[0]}, {' '.join(rest)}", allow_example=True)
         return None
+
+    def _second_half(self, word: str) -> bool:
+        """'fall' in "Three fall": the last part of a two-word wake word, one edit at most."""
+        heard = re.sub(r"[^a-z]", "", _fold(word))
+        tails = {_fold(w).split()[-1] for w in self.wake_words if len(_fold(w).split()) > 1}
+        return any(_edit_distance(heard, t) <= (1 if len(t) > 3 else 0) for t in tails)
+
+    def is_wake_only(self, text: str) -> bool:
+        """Only the wake word ("Freefall.", "Hey Freefall", "Free fall?"): the
+        request comes in the next sentence."""
+        words = re.sub(r"[^a-z\s]", " ", _fold(text)).split()
+        if words and words[0] in {"hey", "hi", "ok", "okay", "yo"}:
+            words = words[1:]
+        if not 1 <= len(words) <= 2:
+            return False
+        head = "".join(words)
+        strict = len(words) > 1 and not self._second_half(words[-1])
+        return any(_near(head, w, strict=strict) for w in self._squashed)
 
     @property
     def _squashed(self) -> list[str]:
@@ -822,6 +844,23 @@ class GeminiLink:
 
 LISTEN_DEFAULT_STT = "parakeet:v3"
 LISTEN_MAX_UTTERANCE_S = 15.0
+# After the wake word alone, the next sentence within this long is the task.
+LISTEN_FOLLOW_UP_S = 8.0
+
+
+def play_cue(kind: str) -> None:
+    """A short macOS system sound: "armed" (heard the wake word, say the task)
+    or "accepted" (the task went to Freefall). Silent elsewhere; never raises."""
+    if sys.platform != "darwin":
+        return
+    name = {"armed": "Tink", "accepted": "Pop"}.get(kind)
+    sound = f"/System/Library/Sounds/{name}.aiff" if name else ""
+    if not sound or not os.path.exists(sound):
+        return
+    try:
+        subprocess.Popen(["/usr/bin/afplay", sound], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except OSError:
+        pass
 
 
 class MicTriggers:
@@ -843,8 +882,15 @@ class MicTriggers:
         *,
         say: Callable[[str], None] = lambda message: print(message, flush=True),
         max_utterance_s: float = LISTEN_MAX_UTTERANCE_S,
+        follow_up_s: float = LISTEN_FOLLOW_UP_S,
+        cue: Callable[[str], None] | None = None,
+        clock: Callable[[], float] = time.monotonic,
     ):
         self.stt = stt
+        self.follow_up_s = follow_up_s
+        self.cue = cue or (lambda kind: play_cue(kind))
+        self.clock = clock
+        self.armed_at: float | None = None
         self.parser = parser
         self.offer = offer
         self.say = say
@@ -885,11 +931,25 @@ class MicTriggers:
         self._failed = False
         self.transcribed += 1
         self.last_text = text
+        now = self.clock()
+        armed = self.armed_at is not None and now - self.armed_at <= self.follow_up_s
         trig = self.parser.parse_spoken(text)
-        if trig is None:
+        if trig is None and self.parser.is_wake_only(text):
+            # "Freefall." ... "open Safari": wait for the next sentence.
+            self.armed_at = now
+            self.say(f'Gemini Link: heard "{self.parser.wake_words[0].capitalize()}"; say what to do')
+            self.cue("armed")
             return None
+        if trig is None and armed:
+            trig = self.parser.parse_line(f"{self.parser.wake_words[0]}, {text}", allow_example=True)
+        if trig is None:
+            if self.armed_at is not None and not armed:
+                self.armed_at = None
+            return None
+        self.armed_at = None
         trig = replace(trig, source=MIC_SOURCE)
         self.fired += 1
+        self.cue("accepted")
         await self.offer(trig)
         return trig
 
