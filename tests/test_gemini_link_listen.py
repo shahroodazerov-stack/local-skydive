@@ -555,3 +555,54 @@ def test_voice_check_needs_an_on_device_speech_model():
     cfg = types.SimpleNamespace(gemini_link_wake="", stt="openai:whisper-1", gemini_link_stt="openai:whisper-1")
     assert asyncio.run(gl.voice_check(cfg, out=lines.append)) == 1
     assert "cannot listen" in lines[0]
+
+
+def test_onsets_find_a_louder_voice_starting_over_a_quieter_one():
+    pcm = tone(3.0, amp=2500) + tone(2.0, amp=12000) + silence(0.5)
+    starts = gl.speech_onsets(pcm, RATE)
+    assert any(abs(b / 2 / RATE - 2.9) < 0.15 for b in starts)
+    assert gl.speech_onsets(tone(4.0, amp=6000), RATE) == []  # steady sound: nothing starts
+
+
+def test_talking_over_gemini_is_heard_on_a_second_listen():
+    # Gemini answering softly, then you over it: the model first writes down
+    # Gemini, and on a second listen from where your voice starts, a garbled wake word.
+    got = []
+
+    async def offer(t):
+        got.append(t)
+
+    stt = ScriptedSTT("Sure, the weather in Paris tomorrow looks mild.", "Rayfall, open Safari.")
+    mic = MicTriggers(stt, TriggerParser(), offer, say=lambda m: None, cue=lambda k: None)
+    pcm = silence(0.5) + tone(3.0, amp=2500) + tone(2.0, amp=12000) + silence(1.0)
+    asyncio.run(mic.run(chunks_of(pcm)))
+    assert [t.task for t in got] == ["open Safari"]
+    assert mic.rescued == 1
+
+
+def test_garbled_wake_words_count_only_on_a_second_listen():
+    p = TriggerParser()
+    for text in ("Rayfall, open Safari.", "Free haul, open Notes.", "Pre call, take a screenshot."):
+        assert p.parse_spoken(text) is None
+        assert p.parse_spoken(text, loose=True) is not None, text
+    for text in (
+        "Recall the meeting notes.",
+        "Waterfall is pretty.",
+        "Free time, open Notes.",
+        "We call, open Notes.",
+        "Waterfall, open Notes.",
+        "Downfall, open Notes.",
+    ):
+        assert p.parse_spoken(text, loose=True) is None, text
+
+
+def test_a_short_sentence_is_not_listened_to_twice():
+    stt = ScriptedSTT("Rayfall, open Safari.", "Freefall, open Safari.")
+    got = []
+
+    async def offer(t):
+        got.append(t)
+
+    mic = MicTriggers(stt, TriggerParser(), offer, say=lambda m: None, cue=lambda k: None)
+    asyncio.run(mic.run(chunks_of(speech(1))))
+    assert got == [] and stt.calls == 1

@@ -184,7 +184,7 @@ class TriggerParser:
             return None  # Gemini repeating the priming example back
         return Trigger(task=task, source=source)
 
-    def parse_spoken(self, text: str) -> Trigger | None:
+    def parse_spoken(self, text: str, *, loose: bool = False) -> Trigger | None:
         """A transcript from the microphone: one spoken sentence.
 
         Speech-to-text often drops the comma ("Freefall open Notes") or
@@ -214,7 +214,32 @@ class TriggerParser:
             if nxt[0] in _PROSE_NEXT and nxt[1] != "you":
                 return None
             return self.parse_line(f"{self.wake_words[0]}, {' '.join(rest)}", allow_example=True)
+        if loose:
+            n = self._garbled_head(words)
+            if n and len(words) > n:
+                nxt = re.sub(r"[^a-z']", "", _fold(words[n]))
+                if nxt not in _PROSE_NEXT:
+                    return self.parse_line(f"{self.wake_words[0]}, {' '.join(words[n:])}", allow_example=True)
         return None
+
+    def _garbled_head(self, words: Sequence[str]) -> int:
+        """How many leading words are the wake word as speech-to-text writes it
+        when another voice overlaps it ("Rayfall", "Free haul", "Pre call"); 0
+        if none. Only used on audio cut at the moment a new voice starts."""
+        heads = [re.sub(r"[^a-z]", "", _fold(w)) for w in words[:2]]
+        for wake in self._squashed:
+            if not wake.endswith("fall"):
+                continue
+            first = wake[: -len("fall")]
+            if heads and heads[0].endswith("fall") and _edit_distance(heads[0], wake) <= 3:
+                return 1
+            if (
+                len(heads) == 2
+                and _edit_distance(heads[0], first) <= 2
+                and re.fullmatch(r"[a-z]?(?:all|aul|awl|ol|oll)", heads[1])
+            ):
+                return 2
+        return 0
 
     def _second_half(self, word: str) -> bool:
         """'fall' in "Three fall": the last part of a two-word wake word, one edit at most."""
@@ -870,6 +895,40 @@ def play_cue(kind: str) -> None:
         pass
 
 
+# A long utterance with no wake word is searched again from each point where
+# a new, louder voice starts: you, talking over Gemini's spoken answer.
+RESCAN_MIN_S = 2.5
+RESCAN_MAX = 6
+
+
+def speech_onsets(pcm: bytes, rate: int, *, max_n: int = RESCAN_MAX, frame_ms: int = 30) -> list[int]:
+    """Byte offsets, in time order, where the sound gets clearly louder (a
+    voice starting over another one), 0.1 s early so the first word is whole."""
+    import array as _array
+    import math
+
+    n = max(1, rate * frame_ms // 1000)
+    samples = _array.array("h", pcm[: len(pcm) // 2 * 2])
+    db = []
+    for i in range(0, len(samples) - n + 1, n):
+        e = sum(v * v for v in samples[i : i + n]) / n
+        db.append(10 * math.log10(e / 32768**2) if e > 0 else -120.0)
+    ahead, before = 150 // frame_ms, 450 // frame_ms
+    edge = int(0.8 * 1000 / frame_ms)
+    cands = []
+    for k in range(max(before, edge), len(db) - max(ahead, edge) + 1):
+        jump = sum(db[k : k + ahead]) / ahead - sum(db[k - before : k]) / before
+        if jump >= 4.0:
+            cands.append((jump, k))
+    picked: list[int] = []
+    for _jump, k in sorted(cands, reverse=True):
+        if all(abs(k - o) * frame_ms > 600 for o in picked):
+            picked.append(k)
+        if len(picked) >= max_n:
+            break
+    return [max(0, k * n - rate // 10) * 2 for k in sorted(picked)]
+
+
 class MicTriggers:
     """Hear "Freefall, ..." said to Gemini voice mode, on this Mac's microphone.
 
@@ -906,6 +965,7 @@ class MicTriggers:
         self.transcribed = 0
         self.fired = 0
         self.last_text = ""
+        self.rescued = 0  # tasks found only by listening again from a voice onset
         self._failed = False
 
     async def run(self, chunks: Any) -> None:
@@ -931,11 +991,46 @@ class MicTriggers:
                 await self.utterance(event.pcm, rate)
 
     async def utterance(self, pcm: bytes, rate: int) -> Trigger | None:
-        from .audio.utterance import clean_transcript, heard_speech
+        from .audio.utterance import heard_speech
 
         self.heard += 1
         if not heard_speech(pcm, rate):
             return None
+        text = await self._transcribe(pcm, rate)
+        if text is None:
+            return None
+        self.transcribed += 1
+        self.last_text = text
+        found = self._interpret(text, loose=False)
+        if found is None and len(pcm) / 2 / rate >= RESCAN_MIN_S:
+            # You may have talked over Gemini: the model then writes down only
+            # one of the two voices. Listen again from where each voice starts.
+            for start in speech_onsets(pcm, rate):
+                again = await self._transcribe(pcm[start:], rate)
+                if not again:
+                    continue
+                found = self._interpret(again, loose=True)
+                if found is not None:
+                    self.last_text = again
+                    self.rescued += 1
+                    break
+        if found == "armed":
+            self.armed_at = self.clock()
+            self.say(f'Gemini Link: heard "{self.parser.wake_words[0].capitalize()}"; say what to do')
+            self.cue("armed")
+            return None
+        if found is None:
+            return None
+        self.armed_at = None
+        trig = replace(found, source=MIC_SOURCE)
+        self.fired += 1
+        self.cue("accepted")
+        await self.offer(trig)
+        return trig
+
+    async def _transcribe(self, pcm: bytes, rate: int) -> str | None:
+        from .audio.utterance import clean_transcript
+
         try:
             text = clean_transcript(await self.stt.transcribe(pcm, rate))
         except Exception as exc:  # one bad clip must not end the listener
@@ -944,28 +1039,19 @@ class MicTriggers:
                 self._failed = True
             return None
         self._failed = False
-        self.transcribed += 1
-        self.last_text = text
+        return text
+
+    def _interpret(self, text: str, *, loose: bool) -> Trigger | str | None:
+        """A task, "armed" (the wake word alone), or None."""
         now = self.clock()
         armed = self.armed_at is not None and now - self.armed_at <= self.follow_up_s
-        trig = self.parser.parse_spoken(text)
+        trig = self.parser.parse_spoken(text, loose=loose)
         if trig is None and self.parser.is_wake_only(text):
-            # "Freefall." ... "open Safari": wait for the next sentence.
-            self.armed_at = now
-            self.say(f'Gemini Link: heard "{self.parser.wake_words[0].capitalize()}"; say what to do')
-            self.cue("armed")
-            return None
+            return "armed"
         if trig is None and armed:
             trig = self.parser.parse_line(f"{self.parser.wake_words[0]}, {text}", allow_example=True)
-        if trig is None:
-            if self.armed_at is not None and not armed:
-                self.armed_at = None
-            return None
-        self.armed_at = None
-        trig = replace(trig, source=MIC_SOURCE)
-        self.fired += 1
-        self.cue("accepted")
-        await self.offer(trig)
+        if trig is None and self.armed_at is not None and not armed:
+            self.armed_at = None
         return trig
 
 

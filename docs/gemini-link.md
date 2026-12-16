@@ -74,6 +74,7 @@ How it behaves:
 - **It is fast.** It waits only for you to stop talking (about half a second) plus the transcription, about 0.15 s with Parakeet on a laptop CPU. It does not wait for Gemini's window to settle.
 - **It forgives speech-to-text.** Spoken, "Freefall open Notes" works without the comma, and a misheard "Freeful" or "Free fall" still counts. "Freefall is great" and "free fall in physics class" do not. For the best results, make a tiny pause after "Freefall".
 - **Tested with real speech recognition.** `scripts/dev/real_listen.py` speaks 21 sentences in two voices at two speeds through the VAD, Parakeet v3 and the parser, including "Freefall." and "Hey Freefall." said alone with the request as the next sentence. Across runs, 43 to 44 of 44 requests were caught and 0 of 40 other sentences fired; transcription took about 0.15 s per sentence.
+- **Talking over Gemini.** If Gemini is still speaking when you say "Freefall", the speech model tends to write down only one of the two voices. A long stretch of audio with no wake word is transcribed again from each point where a louder voice starts, and there a garbled wake word ("Rayfall", "Free haul", "Pre call") also counts. `scripts/dev/talk_over_gemini.py` measures it: with Gemini at a third of your loudness, 12 to 15 of 16 interruptions are heard (none before); with Gemini as loud as you, 1 to 5 of 16; no false alarms. Headphones avoid the problem.
 - **It needs the Microphone permission** for the process that runs Freefall: the Freefall app (which already asks for it for push to talk), or your terminal for `freefall gemini-link --listen`. It needs neither Accessibility nor Screen Recording, so it starts even while the screen reader is still waiting for them.
 
 ## How it reads Gemini
@@ -104,6 +105,7 @@ Every setting also works as an environment variable, e.g. `FREEFALL_GEMINI_LINK=
 
 | Symptom | Fix |
 |---|---|
+| Missed when you talk over Gemini | When Gemini is still answering through the speakers, the microphone hears both voices. Freefall listens again from the moment your voice starts, which catches most requests when Gemini is quieter than you, but few when it is as loud. Wait for Gemini to finish, tap to interrupt it first, turn the speaker volume down, or use headphones. |
 | Voice mode does nothing | Run `freefall gemini-link check --voice` and say "Freefall, open Safari". It prints every sentence the Mac heard, whether it counted as a task, and the reason when nothing came through (no microphone permission, wrong input device, no wake word, no speech model). It runs nothing on screen. |
 | `the Gemini app is not running` | Open Gemini. The brain keeps waiting and starts by itself. |
 | `Accessibility permission is off for this process` | Allow the Freefall app (or your terminal) in System Settings > Privacy & Security > Accessibility, then restart it. |
