@@ -332,6 +332,8 @@ def _plain_press_tail(tail: str) -> bool:
     words = tail.split()
     while words and words[0].lower() in _PRESS_DEFAULTS:
         words.pop(0)
+    while words and words[-1].lower() in _PRESS_DEFAULTS:  # 'click #2 "File" left 1'
+        words.pop()
     rest = " ".join(words)
     if not rest or _label(rest):
         return True
