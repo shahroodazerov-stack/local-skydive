@@ -72,6 +72,21 @@ text provider and defaults for the others. To test just one model, use
 `freefall doctor --ping --ping-spec gemini:YOUR_MODEL_ID`. A ping that returns no text within
 20 tokens is inconclusive about model access and appears as a failed check.
 
+## Verify an install
+
+From the repo root in a fresh virtual environment:
+
+```bash
+python3 -m venv .venv && source .venv/bin/activate
+pip install -e ".[dev]"
+freefall --help                                           # lists colab, gemini-bridge and gemini-app
+freefall colab doctor                                     # Colab profile and endpoint check; exits 0 when none is saved
+freefall gemini-app status                                # Mac app, tunnel tools and account route; no network
+python scripts/bench_speed.py --runs 1 --scenario answer  # offline fake-model session; ends state=done
+```
+
+On macOS, build and test the app with `cd app && ./scripts/test.sh` (CI runs `make ci-swift` on a clean macOS runner; see `.github/workflows/ci.yml`). None of these commands needs a live Colab runtime or Gemini account.
+
 ## How it works
 
 <p align="center">

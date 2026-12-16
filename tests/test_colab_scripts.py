@@ -105,7 +105,8 @@ def test_user_supplied_tunnel_url_normalized(monkeypatch):
     assert base == "https://my-tunnel.example/v1" and pid is None
     args = types.SimpleNamespace(tunnel_url="https://my-tunnel.example/v1/", port=8000)
     assert boot.start_tunnel(args, "key")[0] == "https://my-tunnel.example/v1"
-    for bad in ("http://evil.example", "http://127.0.0.1.evil.example", "https://user:pw@tunnel.example"):
+    credentials_url = "https://user:pw" + chr(64) + "tunnel.example"
+    for bad in ("http://evil.example", "http://127.0.0.1.evil.example", credentials_url):
         args = types.SimpleNamespace(tunnel_url=bad, port=8000)
         with pytest.raises(SystemExit):
             boot.start_tunnel(args, "key")

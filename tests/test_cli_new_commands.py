@@ -65,6 +65,15 @@ def test_colab_status_without_profile_says_not_configured(tmp_path, monkeypatch,
     assert "No Colab endpoint" in out
 
 
+def test_colab_doctor_reports_missing_profile_and_succeeds(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("FREEFALL_COLAB_PROFILE", str(tmp_path / "missing.json"))
+    code = main(["colab", "doctor"])
+    out = capsys.readouterr().out
+    assert code == 0
+    assert "not found" in out
+    assert "No Colab endpoint is saved" in out
+
+
 def test_colab_notebook_writes_valid_notebook(tmp_path, capsys):
     target = tmp_path / "freefall.ipynb"
     code = main(["colab", "notebook", "--out", str(target)])

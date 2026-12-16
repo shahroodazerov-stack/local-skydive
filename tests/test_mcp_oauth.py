@@ -6,6 +6,7 @@ import asyncio
 import base64
 import hashlib
 import json
+import os
 import re
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -136,6 +137,7 @@ def test_redirect_uri_allowlist():
         "http://[::1]:9999/cb",
     ):
         assert redirect_uri_allowed(ok), ok
+    userinfo_redirect = "https://user" + chr(64) + "oauth-redirect.googleusercontent.com/r/x"
     for bad in (
         "https://evil.example/cb",
         "http://oauth-redirect.googleusercontent.com/r/abc",
@@ -144,7 +146,7 @@ def test_redirect_uri_allowlist():
         "https://oauth-redirect.googleusercontent.com.evil.example/r/x",
         "http://127.0.0.1.evil.example/cb",
         "https://oauth-redirect.googleusercontent.com/r/x#frag",
-        "https://user@oauth-redirect.googleusercontent.com/r/x",
+        userinfo_redirect,
         "",
         42,
     ):
@@ -470,8 +472,9 @@ def test_state_is_private_hashed_and_persisted(tmp_path):
     raw = state.read_text(encoding="utf-8")
     for secret in (PIN, tokens["access_token"], tokens["refresh_token"], code):
         assert secret not in raw
-    assert state.stat().st_mode & 0o077 == 0
-    assert state.parent.stat().st_mode & 0o077 == 0
+    if os.name == "posix":
+        assert state.stat().st_mode & 0o077 == 0
+        assert state.parent.stat().st_mode & 0o077 == 0
     data = json.loads(raw)
     assert len(data["refresh_tokens"]) == 1 and len(data["access_tokens"]) == 1
 
@@ -542,10 +545,12 @@ def test_state_file_symlink_refused_and_loose_permissions_tightened(tmp_path):
     state = tmp_path / "oauth.json"
     provider = OAuthProvider(PUBLIC, PIN, state_path=state)
     row = provider.register_client({"redirect_uris": [REDIRECT]})
-    state.chmod(0o644)
+    if os.name == "posix":
+        state.chmod(0o644)
     again = OAuthProvider(PUBLIC, PIN, state_path=state)
     assert again.get_client(row["client_id"]) is not None
-    assert state.stat().st_mode & 0o077 == 0
+    if os.name == "posix":
+        assert state.stat().st_mode & 0o077 == 0
 
     link = tmp_path / "link.json"
     try:

@@ -16,6 +16,10 @@ def bootstrap_source() -> str:
 
 def _cell(kind: str, source: str) -> dict[str, Any]:
     lines = source.splitlines(keepends=True)
+    if lines:
+        # nbformat convention: every source line keeps its newline except the last.
+        # This also matches what ruff format expects for notebook cells.
+        lines[-1] = lines[-1].rstrip("\r\n")
     if kind == "markdown":
         return {"cell_type": "markdown", "metadata": {}, "source": lines}
     return {"cell_type": "code", "execution_count": None, "metadata": {}, "outputs": [], "source": lines}
@@ -75,13 +79,15 @@ def build_notebook(bootstrap: str | None = None) -> dict[str, Any]:
             "- Freefall doctor: `freefall doctor` or `freefall colab status` on your Mac.\n",
         ),
     ]
+    # Keys are kept in sorted order so `ruff format --check .` and the writer
+    # agree on the notebook JSON without needing a notebook exclusion.
     return {
         "cells": cells,
         "metadata": {
-            "colab": {"provenance": [], "name": "Freefall_Qwen35_Colab.ipynb", "toc_visible": True},
-            "kernelspec": {"display_name": "Python 3", "name": "python3", "language": "python"},
-            "language_info": {"name": "python", "version": "3"},
             "accelerator": "GPU",
+            "colab": {"name": NOTEBOOK_NAME, "provenance": [], "toc_visible": True},
+            "kernelspec": {"display_name": "Python 3", "language": "python", "name": "python3"},
+            "language_info": {"name": "python", "version": "3"},
         },
         "nbformat": 4,
         "nbformat_minor": 0,

@@ -128,13 +128,21 @@ def _cmd_stop(args: argparse.Namespace) -> int:
 
 
 def _cmd_doctor(args: argparse.Namespace) -> int:
-    prof = load_profile(getattr(args, "profile", None))
-    print(f"Colab profile: {profile_path(getattr(args, 'profile', None))} ({'found' if prof else 'not found'})")
+    """Report the Colab profile and endpoint; always succeeds as a diagnostic."""
+    from .provision import colab_status
+
+    profile = getattr(args, "profile", None)
+    if getattr(args, "json", False):
+        print(json.dumps(colab_status(profile), ensure_ascii=True))
+        return 0
+    prof = load_profile(profile)
+    print(f"Colab profile: {profile_path(profile)} ({'found' if prof else 'not found'})")
     if prof:
         print(f"  endpoint: {prof.base_url}")
         print(f"  model: {prof.model}; API key: {'set' if prof.api_key else 'not set'}; backend: {prof.backend}")
         print(f"  runtime: {prof.runtime_id or 'unknown'}; GPU: {prof.gpu or 'unknown'}")
-    return _cmd_status(args)
+    _print_status(colab_status(profile))
+    return 0
 
 
 def add_parser(sub: Any) -> Any:
