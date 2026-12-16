@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 from pathlib import Path
 from typing import Any
 
@@ -127,6 +128,39 @@ def _cmd_stop(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_bench(args: argparse.Namespace) -> int:
+    """Run the click benchmark against the saved Colab endpoint."""
+    from .. import clickbench
+    from ..config import load_config
+    from ..providers import get_provider
+    from ..providers.colab import ColabProvider
+
+    profile = getattr(args, "profile", None)
+    if profile:
+        prof = load_profile(profile)
+        if prof is None:
+            print(f"No Colab profile at {profile_path(profile)}.")
+            return 1
+
+        def make() -> Any:
+            return ColabProvider(prof.model, prof.api_key, prof.base_url)
+    else:
+        cfg = load_config()
+        if load_profile() is None and not os.environ.get("FREEFALL_COLAB_BASE_URL"):
+            print(
+                "No Colab endpoint yet: run `freefall colab start` or `freefall colab connect --url ... --api-key ...`."
+            )
+            return 1
+
+        def make() -> Any:
+            return get_provider("colab:", cfg)
+
+    print("Colab click benchmark (dry run on a drawn test screen; nothing is clicked):")
+    results = clickbench.run(make, clickbench.edges_of(args), clickbench.only_of(args), verbose=args.verbose)
+    print(clickbench.VERDICT)
+    return 0 if results and all(r["hits"] for r in results) else 1
+
+
 def _cmd_doctor(args: argparse.Namespace) -> int:
     """Report the Colab profile and endpoint; always succeeds as a diagnostic."""
     from .provision import colab_status
@@ -199,6 +233,16 @@ def add_parser(sub: Any) -> Any:
     stop.add_argument("--json", action="store_true", help="accepted for symmetry")
     stop.set_defaults(func=_cmd_stop)
 
+    bench = cs.add_parser(
+        "bench",
+        parents=[common],
+        help="click accuracy and seconds per step of your Colab Qwen (dry run on a drawn test screen)",
+    )
+    from .. import clickbench
+
+    clickbench.add_arguments(bench)
+    bench.set_defaults(func=_cmd_bench)
+
     doc = cs.add_parser("doctor", parents=[common], help="show the Colab profile and whether the endpoint answers")
     doc.add_argument("--json", action="store_true", help="print JSON status")
     doc.set_defaults(func=_cmd_doctor)
@@ -209,6 +253,6 @@ def _dispatch_colab(args: argparse.Namespace) -> int:
     """Default when `freefall colab` is called with no subcommand."""
     command = getattr(args, "colab_command", None)
     if command is None:
-        print("usage: freefall colab {status,connect,notebook,start,stop,doctor} ...")
+        print("usage: freefall colab {status,connect,notebook,start,stop,bench,doctor} ...")
         return 2
     return int(args.func(args) or 0)

@@ -133,6 +133,21 @@ def cmd_strata(args: Any) -> int:
     cfg = load_config(getattr(args, "config", None) or None)
     if getattr(args, "url", ""):
         os.environ["FREEFALL_STRATA_BASE_URL"] = args.url
+    if getattr(args, "action", "check") == "bench":
+        from . import clickbench
+        from .providers import get_provider
+
+        print("Strata click benchmark (dry run on a drawn test screen; nothing is clicked):")
+        if not check(cfg, request=False):
+            return 1
+        clickbench.run(
+            lambda: get_provider("strata:", cfg),
+            clickbench.edges_of(args),
+            clickbench.only_of(args),
+            verbose=args.verbose,
+        )
+        print(clickbench.VERDICT)
+        return 0
     print("Strata:")
     ok = check(cfg, request=not getattr(args, "no_request", False))
     if ok:
@@ -141,8 +156,17 @@ def cmd_strata(args: Any) -> int:
 
 
 def add_parser(sub: Any) -> Any:
-    p = sub.add_parser("strata", help="check a Strata server (local Qwen MoE engine) for planning")
-    p.add_argument("action", nargs="?", choices=("check",), default="check")
+    from . import clickbench
+
+    p = sub.add_parser("strata", help="check or benchmark a Strata server (local Qwen MoE engine) for planning")
+    p.add_argument(
+        "action",
+        nargs="?",
+        choices=("check", "bench"),
+        default="check",
+        help="check (default): server, model, reads a picture; bench: click accuracy and seconds per step",
+    )
+    clickbench.add_arguments(p)
     p.add_argument("--url", default="", help="Strata's address (default http://127.0.0.1:8080/v1)")
     p.add_argument("--no-request", action="store_true", help="only check that it answers; send no test picture")
     p.add_argument("--config", default="", help="TOML config path")

@@ -38,6 +38,8 @@ It asks `/v1/models` which model is loaded, then sends one small picture with a 
 
 `freefall strata check --no-request` only checks the server and model, without a model request.
 
+`freefall strata bench` measures click accuracy and seconds per step on a drawn Mac test screen (a dry run: nothing is clicked). `--edges 1024,1280` compares screenshot sizes; `-v` prints what the model wrote.
+
 ## Settings
 
 | Setting | Default | Meaning |

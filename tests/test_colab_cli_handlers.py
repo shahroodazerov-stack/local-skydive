@@ -296,7 +296,7 @@ def test_cmd_doctor_profile_json_and_missing(monkeypatch, capsys, tmp_path):
 def test_dispatch_colab_with_and_without_subcommand(capsys):
     assert colab_cli._dispatch_colab(SimpleNamespace(colab_command=None)) == 2
     out = capsys.readouterr().out
-    assert "usage: freefall colab {status,connect,notebook,start,stop,doctor}" in out
+    assert "usage: freefall colab {status,connect,notebook,start,stop,bench,doctor}" in out
 
     assert colab_cli._dispatch_colab(SimpleNamespace(colab_command="status", func=lambda args: 7)) == 7
     assert colab_cli._dispatch_colab(SimpleNamespace(colab_command="status", func=lambda args: None)) == 0

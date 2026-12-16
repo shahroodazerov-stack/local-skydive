@@ -384,6 +384,7 @@ freefall run --dry-run --provider colab:qwen3.5-35b-a3b --decider local --text "
 freefall colab stop            # stops vLLM and the tunnel in Colab
 freefall colab stop --forget   # also removes the saved profile
 freefall colab doctor          # profile fields (never the key) and endpoint check
+freefall colab bench           # click accuracy and seconds per step on your GPU (dry run, nothing is clicked)
 ```
 
 `colab:` and the aliases `qwen-colab:`, `google-colab:` and `colab-qwen:` use the saved profile model, or `qwen3.5-35b-a3b` by default. `FREEFALL_COLAB_BASE_URL`, `FREEFALL_COLAB_API_KEY` and `COLAB_API_KEY` override the saved profile. Thinking is off by default for fast command lines (`colab_think = true` or `FREEFALL_COLAB_THINK=1` turns it on); a server that rejects the optional Qwen sampling fields gets one automatic retry with a plain payload.
@@ -409,6 +410,7 @@ strata launch --family qwen36 --vision on            # on the machine with the G
 export STRATA_API_KEY=$(strata launch --show-key)    # only if your Strata asks for a key
 freefall strata check                                # server, model, reads a test picture, timing
 freefall setup --planner strata
+freefall strata bench                                # click accuracy and seconds per step (dry run)
 ```
 
 Thinking is off by default for fast steps (`strata_think = true` turns it on), and clicks are read on Qwen's 0-1000 grid. Another machine: `--url https://...` or `FREEFALL_STRATA_BASE_URL`. See [docs/strata.md](docs/strata.md).
