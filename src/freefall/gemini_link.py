@@ -1,0 +1,769 @@
+"""Gemini Link: drive Freefall from the Gemini desktop app on your Mac.
+
+Google offers no API into the Gemini Mac app, and consumer Gemini accounts can
+no longer sign in to Gemini CLI. Gemini Link is the workaround: it *reads* the
+Gemini app's conversation on screen and turns two kinds of lines into Freefall
+tasks, which the running Freefall brain plans (for example with Qwen in your
+Colab runtime) and executes through its normal safety gate:
+
+* your own words, typed or spoken to Gemini, that start with a wake word:
+  ``Freefall, open Safari and search for the weather``;
+* Gemini's replies that start with the marker ``FREEFALL:``, once Gemini has
+  been told (``freefall gemini-link prime``) to hand Mac tasks to Freefall.
+
+So you keep talking to Gemini on your own Google account and Gemini quota (not
+Antigravity), including in voice mode when the app shows the transcript, and
+Freefall does the clicking and typing.
+
+How the conversation is read, best first:
+
+1. macOS Accessibility (AX): the text elements of the Gemini app's windows.
+   Fast and exact. Needs the Accessibility permission for the process that
+   runs Freefall (the Freefall app, or Terminal for the CLI).
+2. On-device OCR (Apple Vision) of the Gemini window, when AX exposes no
+   text. Needs the Screen Recording permission. Nothing leaves the Mac.
+
+Nothing here types into Gemini or clicks in it; the app is only read. Task
+lines go to the brain exactly like an MCP client's ``run_task``: the current
+mode (Dry-run, Background, Drive, Guide), confirmations and Esc-twice stop
+all apply.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import os
+import re
+import subprocess
+import sys
+import tempfile
+import time
+import unicodedata
+from collections import Counter
+from dataclasses import dataclass, field
+from typing import Any, Awaitable, Callable, Iterable, Protocol, Sequence
+
+DEFAULT_WAKE_WORDS: tuple[str, ...] = ("freefall", "free fall", "skydive", "sky dive")
+# Words that, alone after the wake word, mean "stop what you are doing".
+STOP_WORDS = frozenset({"stop", "cancel", "abort", "halt", "stop it", "stop now", "never mind", "nevermind"})
+# Lines longer than this are prose, not a task.
+MAX_TASK_CHARS = 400
+# Placeholders in instructions ("FREEFALL: <task>") must never run.
+_PLACEHOLDER_RE = re.compile(r"^[<\[{(].*[>\]})]$|^\.\.\.$|^…$")
+# Text roles that hold conversation text. Editable fields (the prompt box)
+# are skipped on purpose: a half-typed "Freefall, ..." must not run.
+_TEXT_ROLES = frozenset({"AXStaticText", "AXHeading", "AXLink", "AXCell", "AXGroup", "AXListItem"})
+_EDITABLE_ROLES = frozenset({"AXTextArea", "AXTextField", "AXComboBox", "AXSearchField", "AXSecureTextField"})
+
+GEMINI_APP_NAMES = ("Gemini",)
+# Bundle ids seen for Gemini on macOS: the native app and Chrome/Safari web
+# apps installed from gemini.google.com. Matching is by substring, lowercase.
+GEMINI_BUNDLE_HINTS = ("gemini",)
+
+PRIME_TEXT = (
+    "From now on in our chats, you have a helper on my Mac called Freefall that can see my screen and "
+    "use my apps (open apps, click, type, browse, fill in forms, organise files). Whenever I ask you to "
+    "do something on my computer, do not explain how; instead answer with exactly one line that starts "
+    "with the word FREEFALL in capitals followed by a colon and then the complete task as a short "
+    "instruction, for example a line like FREEFALL: open Safari and search for the weather in Paris. "
+    "Put that line at the start of your reply, on its own. Say the same thing out loud in voice mode. "
+    "Do not say the task is done; Freefall reports back on my screen. If I say stop, answer FREEFALL: stop."
+)
+
+
+# --------------------------------------------------------------------------
+# Parsing
+
+
+def _fold(text: str) -> str:
+    """Lowercase, strip accents and collapse spaces, for wake-word matching."""
+    text = unicodedata.normalize("NFKD", text)
+    text = "".join(ch for ch in text if not unicodedata.combining(ch))
+    return re.sub(r"\s+", " ", text).strip().lower()
+
+
+def _wake_pattern(wake_words: Iterable[str]) -> re.Pattern[str]:
+    words = sorted({_fold(w) for w in wake_words if w and w.strip()}, key=len, reverse=True)
+    if not words:
+        raise ValueError("at least one wake word is needed")
+    alt = "|".join(re.escape(w).replace(r"\ ", r"\s*") for w in words)
+    # Leading decoration Gemini or speech-to-text may add: bullets, quotes,
+    # markdown emphasis, a speaker label ("You:", "Me:").
+    lead = r"^[\s>*_`\"'“‘\-•·]*(?:(?:you|me|user)\s*[:：]\s*)?"
+    # Either "hey/ok <wake> task" (separator optional), or "<wake><sep> task".
+    return re.compile(
+        lead
+        + r"(?:(?:hey|hi|ok|okay|yo)[\s,]+(?:"
+        + alt
+        + r")[\s,:：!.\-–—]+"
+        + r"|(?:"
+        + alt
+        + r")(?:\s*task)?\s*[,:：!.\-–—]+\s*)"
+        + r"(?P<task>.+)$",
+        re.IGNORECASE,
+    )
+
+
+@dataclass(frozen=True)
+class Trigger:
+    """One task request found in the Gemini conversation."""
+
+    task: str
+    stop: bool = False
+
+
+class TriggerParser:
+    """Turn conversation lines into tasks. Pure; no I/O."""
+
+    def __init__(self, wake_words: Iterable[str] = DEFAULT_WAKE_WORDS):
+        self.wake_words = tuple(wake_words)
+        self._re = _wake_pattern(self.wake_words)
+
+    def parse_line(self, line: str) -> Trigger | None:
+        folded = _fold(line)
+        if not folded or len(folded) > MAX_TASK_CHARS + 40:
+            return None
+        m = self._re.match(folded)
+        if m is None:
+            return None
+        # Take the task from the original line (keeps case and accents) by
+        # position: folding never changes the length of ASCII text, and for
+        # anything else the folded text is a fine task description.
+        task = m.group("task")
+        original = re.sub(r"\s+", " ", line).strip()
+        if _fold(original) == folded and len(original) == len(folded):
+            task = original[m.start("task") :]
+        task = task.strip().strip("*_`\"'”’“‘ ").strip()
+        task = re.sub(r"[\s.。!]+$", "", task).strip()
+        if not task or len(task) > MAX_TASK_CHARS or _PLACEHOLDER_RE.match(task):
+            return None
+        if _fold(task).rstrip(".!") in STOP_WORDS:
+            return Trigger(task="stop", stop=True)
+        return Trigger(task=task)
+
+    def parse(self, lines: Iterable[str]) -> list[Trigger]:
+        out: list[Trigger] = []
+        for block in lines:
+            for line in str(block).splitlines():
+                trig = self.parse_line(line)
+                if trig is not None:
+                    out.append(trig)
+        return out
+
+
+class TriggerTracker:
+    """Fire each new trigger once, after its text has stopped changing.
+
+    The whole visible conversation is read on every poll. A trigger fires
+    when it appears more times than it ever has, and that count has held for
+    ``settle_s`` (Gemini streams replies word by word, and speech-to-text
+    revises its last words). Everything visible on the first read is history
+    and never fires. Counts only grow, so a message that scrolls out of view
+    and back does not run twice.
+    """
+
+    def __init__(self, settle_s: float = 0.8):
+        self.settle_s = max(0.0, float(settle_s))
+        self.seen: Counter[Trigger] = Counter()
+        self.pending: dict[Trigger, tuple[int, float]] = {}
+        self.primed = False
+
+    def update(self, triggers: Sequence[Trigger], now: float) -> list[Trigger]:
+        counts = Counter(triggers)
+        if not self.primed:
+            self.primed = True
+            self.seen = Counter(counts)
+            return []
+        fired: list[Trigger] = []
+        for trig in dict.fromkeys(triggers):  # first-appearance order
+            n = counts[trig]
+            if n <= self.seen[trig]:
+                self.pending.pop(trig, None)
+                continue
+            held = self.pending.get(trig)
+            if held is None or held[0] != n:
+                self.pending[trig] = (n, now)
+                if self.settle_s > 0:
+                    continue
+                held = (n, now)
+            if now - held[1] >= self.settle_s:
+                fired.append(trig)
+                self.seen[trig] = n
+                self.pending.pop(trig, None)
+        # A partial line that grew into a longer one is gone: forget it.
+        for trig in list(self.pending):
+            if counts[trig] < self.pending[trig][0]:
+                del self.pending[trig]
+        return fired
+
+
+# --------------------------------------------------------------------------
+# Reading the Gemini app
+
+
+class ConversationReader(Protocol):
+    name: str
+
+    def available(self) -> str | None:
+        """None when this reader can work now, else a short reason."""
+
+    def read(self) -> list[str]:
+        """Visible conversation text, top to bottom."""
+
+
+@dataclass
+class GeminiProcess:
+    pid: int
+    name: str
+    bundle_id: str
+
+
+def find_gemini_process(
+    names: Sequence[str] = GEMINI_APP_NAMES, bundle_hints: Sequence[str] = GEMINI_BUNDLE_HINTS
+) -> GeminiProcess | None:
+    """The running Gemini app, if any (macOS only). Prefers the native app."""
+    if sys.platform != "darwin":
+        return None
+    try:
+        from AppKit import NSWorkspace  # type: ignore[import-not-found]
+    except Exception:
+        return None
+    best: GeminiProcess | None = None
+    me = os.getpid()
+    for app in NSWorkspace.sharedWorkspace().runningApplications():
+        try:
+            pid = int(app.processIdentifier())
+            name = str(app.localizedName() or "")
+            bundle = str(app.bundleIdentifier() or "")
+        except Exception:
+            continue
+        if pid == me or pid <= 0:
+            continue
+        name_hit = name in names
+        bundle_hit = any(h in bundle.lower() for h in bundle_hints)
+        if not (name_hit or bundle_hit):
+            continue
+        proc = GeminiProcess(pid, name, bundle)
+        # The native app (bundle id without a browser prefix) beats web apps.
+        native = bundle_hit and not bundle.lower().startswith(("com.google.chrome", "com.apple.safari"))
+        if native:
+            return proc
+        best = best or proc
+    return best
+
+
+class MacAXReader:
+    """Read the Gemini app's text through the macOS Accessibility API."""
+
+    name = "accessibility"
+
+    def __init__(self, max_nodes: int = 8000, max_depth: int = 80, timeout_s: float = 0.6):
+        self.max_nodes = max_nodes
+        self.max_depth = max_depth
+        self.timeout_s = timeout_s
+        self._enabled_pids: set[int] = set()
+
+    def available(self) -> str | None:
+        if sys.platform != "darwin":
+            return "macOS only"
+        try:
+            import ApplicationServices as AS  # type: ignore[import-not-found]
+        except Exception:
+            return "pyobjc ApplicationServices is not installed"
+        if not AS.AXIsProcessTrusted():
+            return "Accessibility permission is off for this process (System Settings > Privacy & Security > Accessibility)"
+        if find_gemini_process() is None:
+            return "the Gemini app is not running"
+        return None
+
+    def read(self) -> list[str]:
+        import ApplicationServices as AS  # type: ignore[import-not-found]
+
+        proc = find_gemini_process()
+        if proc is None:
+            return []
+        app = AS.AXUIElementCreateApplication(proc.pid)
+        try:
+            AS.AXUIElementSetMessagingTimeout(app, self.timeout_s)
+        except Exception:
+            pass
+        if proc.pid not in self._enabled_pids:
+            # Chromium and Electron build their AX tree only when asked.
+            for attr in ("AXManualAccessibility", "AXEnhancedUserInterface"):
+                try:
+                    AS.AXUIElementSetAttributeValue(app, attr, True)
+                except Exception:
+                    pass
+            self._enabled_pids.add(proc.pid)
+        return ax_text_lines(AS, app, self.max_nodes, self.max_depth)
+
+
+def _ax_get(AS: Any, elem: Any, name: str) -> Any:
+    try:
+        err, val = AS.AXUIElementCopyAttributeValue(elem, name, None)
+    except Exception:
+        return None
+    return val if err == 0 else None
+
+
+def ax_text_lines(AS: Any, app: Any, max_nodes: int = 8000, max_depth: int = 80) -> list[str]:
+    """Depth-first, document-order text of every window of `app`."""
+    windows = _ax_get(AS, app, "AXWindows") or []
+    out: list[str] = []
+    stack: list[tuple[Any, int]] = [(w, 0) for w in reversed(list(windows))]
+    visited = 0
+    while stack and visited < max_nodes:
+        elem, depth = stack.pop()
+        visited += 1
+        role = _ax_get(AS, elem, "AXRole") or ""
+        role = str(role)
+        if role in _EDITABLE_ROLES:
+            continue
+        text = None
+        if role in _TEXT_ROLES or role == "AXStaticText":
+            value = _ax_get(AS, elem, "AXValue")
+            if isinstance(value, str) and value.strip():
+                text = value
+            elif role in ("AXStaticText", "AXHeading"):
+                for attr in ("AXTitle", "AXDescription"):
+                    v = _ax_get(AS, elem, attr)
+                    if isinstance(v, str) and v.strip():
+                        text = v
+                        break
+        if text and (not out or out[-1] != text):
+            out.append(str(text))
+        if depth >= max_depth:
+            continue
+        children = _ax_get(AS, elem, "AXChildren") or []
+        for child in reversed(list(children)):
+            stack.append((child, depth + 1))
+    return out
+
+
+class MacOCRReader:
+    """Read the Gemini window with on-device OCR (Apple Vision)."""
+
+    name = "ocr"
+
+    def __init__(self, min_interval_s: float = 0.9):
+        self.min_interval_s = min_interval_s
+        self._last_at = 0.0
+        self._last: list[str] = []
+        self._vision: dict[str, Any] | None = None
+
+    def available(self) -> str | None:
+        if sys.platform != "darwin":
+            return "macOS only"
+        if find_gemini_process() is None:
+            return "the Gemini app is not running"
+        if self._load_vision() is None:
+            return "Apple Vision framework could not be loaded"
+        return None
+
+    def _load_vision(self) -> dict[str, Any] | None:
+        if self._vision is not None:
+            return self._vision or None
+        try:
+            import objc  # type: ignore[import-not-found]
+
+            ns: dict[str, Any] = {}
+            objc.loadBundle("Vision", ns, bundle_path="/System/Library/Frameworks/Vision.framework")
+            self._vision = ns if "VNRecognizeTextRequest" in ns else {}
+        except Exception:
+            self._vision = {}
+        return self._vision or None
+
+    @staticmethod
+    def _window_id(pid: int) -> int | None:
+        try:
+            import Quartz  # type: ignore[import-not-found]
+        except Exception:
+            return None
+        opts = Quartz.kCGWindowListOptionOnScreenOnly | Quartz.kCGWindowListExcludeDesktopElements
+        best, best_area = None, 0.0
+        for info in Quartz.CGWindowListCopyWindowInfo(opts, Quartz.kCGNullWindowID) or []:
+            if int(info.get("kCGWindowOwnerPID", -1)) != pid or int(info.get("kCGWindowLayer", 1)) != 0:
+                continue
+            b = info.get("kCGWindowBounds") or {}
+            area = float(b.get("Width", 0)) * float(b.get("Height", 0))
+            if area > best_area:
+                best, best_area = int(info.get("kCGWindowNumber")), area
+        return best
+
+    def read(self) -> list[str]:
+        now = time.monotonic()
+        if now - self._last_at < self.min_interval_s:
+            return self._last
+        self._last_at = now
+        proc = find_gemini_process()
+        vision = self._load_vision()
+        if proc is None or vision is None:
+            return []
+        wid = self._window_id(proc.pid)
+        if wid is None:
+            return []
+        fd, path = tempfile.mkstemp(prefix="freefall-gemini-", suffix=".png")
+        os.close(fd)
+        try:
+            done = subprocess.run(
+                ["/usr/sbin/screencapture", "-x", "-o", f"-l{wid}", "-t", "png", path],
+                capture_output=True,
+                timeout=5,
+            )
+            if done.returncode != 0 or os.path.getsize(path) == 0:
+                return self._last
+            self._last = ocr_lines(vision, path)
+            return self._last
+        except (OSError, subprocess.SubprocessError):
+            return self._last
+        finally:
+            try:
+                os.unlink(path)
+            except OSError:
+                pass
+
+
+def ocr_lines(vision: dict[str, Any], path: str) -> list[str]:
+    """Text lines of an image, top to bottom, via VNRecognizeTextRequest."""
+    import objc  # type: ignore[import-not-found]
+    from Foundation import NSURL  # type: ignore[import-not-found]
+
+    request = vision["VNRecognizeTextRequest"].alloc().init()
+    request.setRecognitionLevel_(0)  # accurate
+    request.setUsesLanguageCorrection_(True)
+    handler = vision["VNImageRequestHandler"].alloc().initWithURL_options_(NSURL.fileURLWithPath_(path), {})
+    ok = handler.performRequests_error_([request], objc.NULL)
+    if isinstance(ok, tuple):
+        ok = ok[0]
+    if not ok:
+        return []
+    rows: list[tuple[float, float, str]] = []
+    for obs in request.results() or []:
+        cands = obs.topCandidates_(1)
+        if not cands:
+            continue
+        text = str(cands[0].string())
+        box = obs.boundingBox()
+        # Vision boxes are normalised with the origin at the bottom left.
+        rows.append((1.0 - float(box.origin.y + box.size.height), float(box.origin.x), text))
+    return group_ocr_rows(rows)
+
+
+def group_ocr_rows(rows: Iterable[tuple[float, float, str]], tolerance: float = 0.008) -> list[str]:
+    """Join OCR fragments that share a baseline into lines, top to bottom."""
+    lines: list[tuple[float, list[tuple[float, str]]]] = []
+    for top, left, text in sorted(rows):
+        if lines and abs(lines[-1][0] - top) <= tolerance:
+            lines[-1][1].append((left, text))
+        else:
+            lines.append((top, [(left, text)]))
+    return [" ".join(t for _, t in sorted(parts)) for _, parts in lines]
+
+
+class AutoReader:
+    """Accessibility first; OCR when AX exposes no conversation text."""
+
+    name = "auto"
+
+    def __init__(self, ax: ConversationReader | None = None, ocr: ConversationReader | None = None):
+        self.ax = ax or MacAXReader()
+        self.ocr = ocr or MacOCRReader()
+        self.active = self.ax.name
+        self._ax_empty = 0
+
+    def available(self) -> str | None:
+        reasons = []
+        for reader in (self.ax, self.ocr):
+            why = reader.available()
+            if why is None:
+                return None
+            reasons.append(f"{reader.name}: {why}")
+        return "; ".join(reasons)
+
+    def read(self) -> list[str]:
+        lines: list[str] = []
+        if self.ax.available() is None:
+            lines = self.ax.read()
+        if sum(len(x) for x in lines) >= 12:
+            self._ax_empty = 0
+            self.active = self.ax.name
+            return lines
+        self._ax_empty += 1
+        if self.ocr.available() is None:
+            self.active = self.ocr.name
+            return self.ocr.read()
+        return lines
+
+
+def make_reader(source: str) -> ConversationReader:
+    if source == "ax":
+        return MacAXReader()
+    if source == "ocr":
+        return MacOCRReader()
+    if source == "auto":
+        return AutoReader()
+    raise ValueError(f"unknown source {source!r} (ax, ocr or auto)")
+
+
+# --------------------------------------------------------------------------
+# The link loop
+
+
+Submit = Callable[[str], Awaitable[Any]]
+Stop = Callable[[], Awaitable[Any]]
+
+
+@dataclass
+class LinkStats:
+    reads: int = 0
+    fired: int = 0
+    started: int = 0
+    failed: int = 0
+    last_read_s: float = 0.0
+    log: list[str] = field(default_factory=list)
+
+
+class GeminiLink:
+    """Poll the conversation, fire new triggers, queue them while busy."""
+
+    def __init__(
+        self,
+        reader: ConversationReader,
+        submit: Submit,
+        stop: Stop,
+        *,
+        parser: TriggerParser | None = None,
+        settle_s: float = 0.8,
+        poll_s: float = 0.35,
+        clock: Callable[[], float] = time.monotonic,
+        sleep: Callable[[float], Awaitable[Any]] = asyncio.sleep,
+        say: Callable[[str], None] = lambda message: print(message, flush=True),
+        busy_retry_s: float = 0.6,
+        max_queue: int = 8,
+    ):
+        self.reader = reader
+        self.submit = submit
+        self.stop_fn = stop
+        self.parser = parser or TriggerParser()
+        self.tracker = TriggerTracker(settle_s)
+        self.poll_s = poll_s
+        self.clock = clock
+        self.sleep = sleep
+        self.say = say
+        self.busy_retry_s = busy_retry_s
+        self.max_queue = max_queue
+        self.queue: list[str] = []
+        self.stats = LinkStats()
+        self._next_submit = 0.0
+
+    async def step(self) -> list[Trigger]:
+        """One read + fire + submit round. Returns the triggers fired."""
+        t0 = self.clock()
+        try:
+            lines = await asyncio.to_thread(self.reader.read)
+        except Exception as exc:  # a flaky AX/OCR read must not end the link
+            self.stats.log.append(f"read failed: {type(exc).__name__}")
+            lines = None
+        self.stats.reads += 1
+        self.stats.last_read_s = self.clock() - t0
+        fired: list[Trigger] = []
+        if lines is not None:
+            fired = self.tracker.update(self.parser.parse(lines), self.clock())
+        for trig in fired:
+            self.stats.fired += 1
+            if trig.stop:
+                self.queue.clear()
+                self.say("Gemini Link: stop")
+                try:
+                    await self.stop_fn()
+                except Exception as exc:
+                    self.say(f"Gemini Link: stop failed: {exc}")
+                continue
+            if len(self.queue) >= self.max_queue:
+                self.say(f"Gemini Link: queue full, dropped: {trig.task}")
+                continue
+            self.say(f"Gemini Link: task -> {trig.task}")
+            self.queue.append(trig.task)
+        await self._drain()
+        return fired
+
+    async def _drain(self) -> None:
+        while self.queue and self.clock() >= self._next_submit:
+            task = self.queue[0]
+            try:
+                result = await self.submit(task)
+            except Exception as exc:
+                message = str(exc)
+                if "busy" in message.lower():
+                    self._next_submit = self.clock() + self.busy_retry_s
+                    return
+                self.queue.pop(0)
+                self.stats.failed += 1
+                self.say(f"Gemini Link: could not start '{task}': {message}")
+                continue
+            self.queue.pop(0)
+            self.stats.started += 1
+            ident = result.get("task_id") if isinstance(result, dict) else None
+            self.say(f"Gemini Link: started task #{ident}" if ident is not None else "Gemini Link: started")
+
+    async def run(self, until: Callable[[], bool] | None = None) -> None:
+        while until is None or not until():
+            await self.step()
+            # Back off when reads are slow (a huge conversation), never spin.
+            await self.sleep(max(self.poll_s, self.stats.last_read_s * 0.5))
+
+
+# --------------------------------------------------------------------------
+# CLI
+
+
+def copy_to_clipboard(text: str) -> bool:
+    exe = "/usr/bin/pbcopy" if sys.platform == "darwin" else None
+    if exe is None or not os.path.exists(exe):
+        return False
+    try:
+        subprocess.run([exe], input=text.encode("utf-8"), check=True, timeout=5)
+        return True
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def cmd_gemini_link(args: Any) -> int:
+    if getattr(args, "link_cmd", None) == "prime":
+        return cmd_prime(args)
+    if getattr(args, "link_cmd", None) == "check":
+        return cmd_check(args)
+    wake = [w.strip() for w in (args.wake or ",".join(DEFAULT_WAKE_WORDS)).split(",") if w.strip()]
+    try:
+        parser = TriggerParser(wake)
+        reader = make_reader(args.source)
+    except ValueError as exc:
+        print(f"gemini-link: {exc}", file=sys.stderr)
+        return 2
+    why = reader.available()
+    if why is not None:
+        print(f"gemini-link: cannot read the Gemini app: {why}", file=sys.stderr)
+        print("Open the Gemini app (Option+Shift+Space), then run: freefall gemini-link check", file=sys.stderr)
+        return 1
+
+    if args.print_only:
+
+        async def submit(task: str) -> Any:
+            print(f"TASK {task}", flush=True)
+            return {}
+
+        async def stop() -> Any:
+            print("STOP", flush=True)
+            return {}
+
+        closer = None
+    else:
+        from .mcp import Bridge
+
+        bridge = Bridge()
+
+        async def submit(task: str) -> Any:
+            return await bridge.call(
+                "run_task", text=task, mode=args.mode, provider=args.provider, decider=args.decider
+            )
+
+        async def stop() -> Any:
+            return await bridge.call("stop")
+
+        closer = bridge.close
+
+    link = GeminiLink(reader, submit, stop, parser=parser, settle_s=args.settle, poll_s=args.poll)
+    print(
+        "Gemini Link is watching the Gemini app"
+        f" (reading via {reader.name}; wake words: {', '.join(wake)}; Ctrl+C to quit).\n"
+        "Say or type to Gemini:  Freefall, open Safari and search for the weather\n"
+        "Or prime Gemini once with: freefall gemini-link prime",
+        flush=True,
+    )
+
+    async def main() -> None:
+        try:
+            await link.run()
+        finally:
+            if closer is not None:
+                await closer()
+
+    try:
+        asyncio.run(main())
+    except KeyboardInterrupt:
+        pass
+    return 0
+
+
+def cmd_prime(args: Any) -> int:
+    copied = copy_to_clipboard(PRIME_TEXT)
+    print(PRIME_TEXT)
+    print()
+    if copied:
+        print("Copied to the clipboard. Paste it into a new Gemini chat (Option+Shift+Space) and send it,")
+    else:
+        print("Paste the text above into a new Gemini chat and send it,")
+    print(
+        "or save it once under Gemini > Settings > Personal context / Saved info so every chat,\n"
+        "including voice, follows it. Then run: freefall gemini-link"
+    )
+    return 0
+
+
+def cmd_check(args: Any) -> int:
+    proc = find_gemini_process()
+    print(
+        f"Gemini app: {'running, pid ' + str(proc.pid) + ' (' + (proc.bundle_id or proc.name) + ')' if proc else 'not running'}"
+    )
+    status = 0
+    lines: list[str] = []
+    for reader in (MacAXReader(), MacOCRReader()):
+        why = reader.available()
+        if why is not None:
+            print(f"{reader.name}: unavailable ({why})")
+            continue
+        t0 = time.monotonic()
+        try:
+            got = reader.read()
+        except Exception as exc:
+            print(f"{reader.name}: read failed ({type(exc).__name__}: {exc})")
+            status = 1
+            continue
+        took = time.monotonic() - t0
+        chars = sum(len(x) for x in got)
+        print(f"{reader.name}: {len(got)} text blocks, {chars} characters in {took * 1000:.0f} ms")
+        lines = lines or got
+    if not lines:
+        print("No conversation text could be read. Grant Accessibility (and Screen Recording for OCR) to the")
+        print("app that runs Freefall, open a Gemini chat window, and try again.")
+        return 1
+    triggers = TriggerParser().parse(lines)
+    print(f"Task lines visible now: {len(triggers)} (history; only new ones run)")
+    for trig in triggers[-5:]:
+        print(f"  - {trig.task}")
+    if getattr(args, "verbose", False):
+        print("--- last lines read ---")
+        for line in lines[-25:]:
+            print(line[:200])
+    return status
+
+
+def add_parser(sub: Any) -> Any:
+    p = sub.add_parser(
+        "gemini-link",
+        help="let the Gemini desktop app start Freefall tasks (reads Gemini's conversation; your Gemini quota)",
+    )
+    p.add_argument("--source", choices=("auto", "ax", "ocr"), default="auto", help="how to read Gemini (default auto)")
+    p.add_argument("--wake", default="", help="comma-separated wake words (default: freefall, free fall, skydive)")
+    p.add_argument("--mode", choices=("dry-run", "background", "drive", "guide"), default=None)
+    p.add_argument("--provider", default=None, help="planner for these tasks, e.g. colab:qwen3.5-35b-a3b")
+    p.add_argument("--decider", default=None)
+    p.add_argument("--settle", type=float, default=0.8, help="seconds a line must hold still before it runs")
+    p.add_argument("--poll", type=float, default=0.35, help="seconds between reads")
+    p.add_argument("--print-only", action="store_true", help="print tasks instead of running them")
+    lsub = p.add_subparsers(dest="link_cmd")
+    lsub.add_parser("prime", help="copy the one-time instruction that teaches Gemini to hand tasks to Freefall")
+    chk = lsub.add_parser("check", help="test reading the Gemini app (Accessibility and OCR)")
+    chk.add_argument("--verbose", action="store_true", help="print the last lines read")
+    p.set_defaults(func=cmd_gemini_link)
+    return p

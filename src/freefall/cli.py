@@ -1367,6 +1367,9 @@ def build_parser() -> argparse.ArgumentParser:
     from .gemini_desktop import add_parser as add_gemini_app_parser
 
     add_gemini_app_parser(sub)  # freefall gemini-app status|guide
+    from .gemini_link import add_parser as add_gemini_link_parser
+
+    add_gemini_link_parser(sub)  # freefall gemini-link [prime|check]: Gemini desktop app starts tasks
 
     notes = sub.add_parser("notes", help="per-app notes: instructions the model follows in one app only")
     notes.add_argument("--config", help="TOML config path")
