@@ -112,3 +112,12 @@ def test_click_label_after_the_point_is_ignored():
     for line in ("click 1 2 3", "click 1 2 left 4", "click 1 2 left 1 1"):
         assert isinstance(parse_line(line), Rejected), line
     assert cmd("click 10 20 left twice").args["count"] == 2
+
+
+def test_wrapped_points_are_read():
+    for line in ("click (615, 110)", "click [615, 110]", "click x=615 y=110", "click [615,110] left"):
+        c = cmd(line)
+        assert (c.args["x"], c.args["y"], c.raw) == (615, 110, "click 615 110 left"), line
+    assert cmd("double (5, 6)").raw == "double 5 6"
+    assert cmd("move [5, 6]").args == {"x": 5, "y": 6}
+    assert isinstance(parse_line("click (615, abc)"), (Rejected, type(None)))

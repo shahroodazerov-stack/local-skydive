@@ -465,6 +465,12 @@ def parse_line(
         return Command(verb, {"text": text}, raw, index)
 
     tokens = [t for t in re.split(r"[\s,]+", rest) if t]
+    wrapped = False
+    if verb in {"move", "double", "click"} and len(tokens) >= 2:
+        # "click (615, 110)", "click [615, 110]", "click x=615 y=110": the point, wrapped.
+        x, y = re.sub(r"^\(|^\[|^x[=:]", "", tokens[0]), re.sub(r"\)$|\]$", "", re.sub(r"^y[=:]", "", tokens[1]))
+        if (x, y) != tuple(tokens[:2]) and re.fullmatch(_NUM, x) and re.fullmatch(_NUM, y):
+            tokens, wrapped = [x, y, *tokens[2:]], True
 
     if verb in {"move", "double"}:
         xy = _nums(tokens, 2)
@@ -472,7 +478,10 @@ def parse_line(
             return bad(f"{verb} needs X Y") if tokens and re.match(_NUM, tokens[0]) else None
         if not in_bounds(*xy):
             return bad(f"point {xy[0]},{xy[1]} outside screenshot")
-        return Command(verb, {"x": xy[0], "y": xy[1]}, raw, index)
+        moved = Command(verb, {"x": xy[0], "y": xy[1]}, raw, index)
+        if wrapped:
+            moved.source, moved.raw = raw, format_command(moved)
+        return moved
 
     if verb == "click":
         xy = _nums(tokens, 2)
@@ -482,7 +491,7 @@ def parse_line(
             return bad(f"point {xy[0]},{xy[1]} outside screenshot")
         button = "right" if verb_raw in {"rightclick", "right_click"} else "left"
         count = 1
-        loose = False  # a count word or a label: send the clients a canonical line
+        loose = wrapped  # a wrapped point, a count word or a label: send the clients a canonical line
         prev = ""
         for t in tokens[2:]:
             if m := re.fullmatch(r"\[([^\[\]|]+)\]", t):
