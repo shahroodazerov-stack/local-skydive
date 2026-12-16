@@ -541,6 +541,7 @@ While Freefall runs, it streams your screen to the model you pick, like other sc
 | Your model (OpenRouter, OpenAI, Anthropic, Google, DeepSeek) | Newest frame, task, accessibility text, your notes for the app in use | Once per planning turn |
 | Qwen3.5-35B-A3B in your Google Colab runtime | Same, sent through your HTTPS tunnel to Google Colab | Once per planning turn |
 | Gemini Apps through `freefall gemini-bridge` | Tool calls and screen frames Gemini requests while the bridge runs | While you ask Gemini to act |
+| Nobody: Gemini Link (`gemini_link = true`) | Reads the visible Gemini app conversation on this Mac to find task lines; only the task text goes to Freefall's own brain | Every 0.35 s while the Gemini app is open |
 | Live model (Google by default, or OpenAI) | Voice and screen | While Live is on: about 1 frame a second while you talk |
 | DeepSeek, if it is your model, no OpenAI key is saved and no speech model on this Mac is selected | Push-to-talk audio | Per push to talk |
 | OpenAI, if its key is saved | Push-to-talk audio, unless a speech model on this Mac is selected; the action and frame for the safety check | Per push to talk; per click or typed text |
