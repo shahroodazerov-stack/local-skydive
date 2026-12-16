@@ -319,7 +319,7 @@ def _element_line(verb: str, verb_raw: str, verb_word: str, rest: str, raw: str,
     elif verb in {"press", "click"}:
         # Models copy the coordinate form's options ("click #2 left x1",
         # seen from Qwen3.5-35B-A3B): the defaults spelled out are a plain press.
-        if verb_raw in {"rightclick", "right_click"} or not set(tail.lower().split()) <= {"left", "x1"}:
+        if verb_raw in {"rightclick", "right_click"} or not set(tail.lower().split()) <= {"left", "x1", "1"}:
             return bad("press #N takes no options; use coordinates for right or multiple clicks")
         kind = "el_press"
     elif verb == "focus":

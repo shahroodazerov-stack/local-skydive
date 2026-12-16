@@ -426,7 +426,7 @@ def test_client_clock_mapping_needs_both_clocks():
 def test_element_click_accepts_the_default_options_spelled_out():
     # Qwen3.5-35B-A3B wrote "click #2 left x1": the coordinate form's defaults.
     t = table(FIELD, SEARCH, SEND)
-    for line in ("click #2 left x1", "click #2 left", "press #2 x1", "click #2 LEFT"):
+    for line in ("click #2 left x1", "click #2 left", "press #2 x1", "click #2 LEFT", "click #2 left 1"):
         p = parse_line(line, elements=t)
         assert isinstance(p, Command) and p.verb == "el_press" and p.args["el"] == 2, line
     for line in ("click #2 right", "click #2 x2", "click #2 left x2", "click #2 now"):
