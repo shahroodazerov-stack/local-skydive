@@ -1370,6 +1370,9 @@ def build_parser() -> argparse.ArgumentParser:
     from .gemini_link import add_parser as add_gemini_link_parser
 
     add_gemini_link_parser(sub)  # freefall gemini-link [prime|check]: Gemini desktop app starts tasks
+    from .setup import add_parser as add_setup_parser
+
+    add_setup_parser(sub)  # freefall setup: Colab Qwen planner + Gemini Link in one step
 
     notes = sub.add_parser("notes", help="per-app notes: instructions the model follows in one app only")
     notes.add_argument("--config", help="TOML config path")

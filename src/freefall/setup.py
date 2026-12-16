@@ -1,0 +1,189 @@
+"""`freefall setup`: one command for the Colab Qwen + Gemini desktop setup.
+
+It writes a few top-level keys to ~/.config/freefall/config.toml (the file
+the Freefall app's brain and the CLI both read), keeping every other line,
+then checks each piece and prints exactly what is still missing:
+
+* planner: Qwen3.5-35B-A3B in your Google Colab runtime (``colab:``);
+* safety decider: ``local`` (no OpenAI key needed);
+* Gemini Link: the brain reads the Gemini desktop app and starts tasks.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import sys
+from pathlib import Path
+from typing import Any, Callable
+
+from .config import CONFIG_PATHS
+
+COLAB_PROVIDER = "colab:qwen3.5-35b-a3b"
+
+_KEY_LINE = re.compile(r"^\s*([A-Za-z0-9_\-]+)\s*=")
+_TABLE_LINE = re.compile(r"^\s*\[")
+
+
+def _toml_value(value: Any) -> str:
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, (int, float)):
+        return repr(value)
+    return json.dumps(str(value), ensure_ascii=False)
+
+
+def set_top_level(text: str, values: dict[str, Any]) -> str:
+    """Set top-level TOML keys in `text`, keeping comments, order and tables.
+
+    Existing keys before the first [table] are replaced in place; new keys go
+    just before the first table (or at the end). Only simple one-line values
+    are written, which is all `setup` needs.
+    """
+    lines = text.splitlines()
+    first_table = next((i for i, line in enumerate(lines) if _TABLE_LINE.match(line)), len(lines))
+    remaining = dict(values)
+    for i in range(first_table):
+        m = _KEY_LINE.match(lines[i])
+        if m and m.group(1) in remaining:
+            key = m.group(1)
+            lines[i] = f"{key} = {_toml_value(remaining.pop(key))}"
+    if remaining:
+        new = [f"{k} = {_toml_value(v)}" for k, v in remaining.items()]
+        if first_table < len(lines) and new:
+            new.append("")
+        lines[first_table:first_table] = new
+    out = "\n".join(lines)
+    return out + "\n" if out else out
+
+
+def config_path() -> Path:
+    return CONFIG_PATHS[0]
+
+
+def write_settings(values: dict[str, Any], path: Path | None = None) -> Path:
+    import tomllib
+
+    target = path or config_path()
+    old = target.read_text(encoding="utf-8") if target.exists() else ""
+    new = set_top_level(old, values)
+    tomllib.loads(new)  # never leave a file the brain cannot read
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(new, encoding="utf-8")
+    return target
+
+
+def _check(label: str, ok: bool, detail: str, out: Callable[[str], None]) -> bool:
+    out(f"  [{'ok' if ok else '!!'}] {label}: {detail}")
+    return ok
+
+
+def check_colab(out: Callable[[str], None]) -> bool:
+    try:
+        from .colab import colab_status, load_profile
+    except Exception as exc:  # pragma: no cover - import errors are environment bugs
+        return _check("Colab Qwen", False, f"Colab support failed to load ({exc})", out)
+    profile = load_profile()
+    if profile is None:
+        return _check(
+            "Colab Qwen",
+            False,
+            "no endpoint saved yet. Run `freefall colab start` (Colab MCP) or open the notebook "
+            "(`freefall colab notebook`) and run `freefall colab connect --url ... --api-key ...`",
+            out,
+        )
+    try:
+        status = colab_status(profile=profile)
+    except Exception as exc:
+        return _check("Colab Qwen", False, f"{profile.base_url} did not answer ({type(exc).__name__}: {exc})", out)
+    ok = bool(status.get("reachable"))
+    gpu = f" on {profile.gpu}" if profile.gpu else ""
+    detail = f"{profile.model} ({profile.backend}) at {profile.base_url}{gpu}"
+    if not ok:
+        detail += f": not answering ({status.get('detail') or 'unreachable'}). Is the Colab runtime still running?"
+    return _check("Colab Qwen", ok, detail, out)
+
+
+def check_gemini(out: Callable[[str], None]) -> bool:
+    if sys.platform != "darwin":
+        return _check("Gemini Link", False, "reads the Gemini desktop app, so it runs on macOS only", out)
+    from .gemini_link import MacAXReader, MacOCRReader, find_gemini_process
+
+    proc = find_gemini_process()
+    if proc is None:
+        return _check(
+            "Gemini Link",
+            False,
+            "the Gemini app is not running. Install it from gemini.google/mac, sign in with your Google "
+            "account, and open it (Option+Shift+Space). The brain starts watching as soon as it opens",
+            out,
+        )
+    ax, ocr = MacAXReader().available(), MacOCRReader().available()
+    if ax is None:
+        return _check("Gemini Link", True, "Gemini app found; its conversation is readable (Accessibility)", out)
+    if ocr is None:
+        return _check("Gemini Link", True, f"Gemini app found; reading by on-device OCR ({ax})", out)
+    return _check("Gemini Link", False, f"Gemini app found but cannot be read: {ax}; OCR: {ocr}", out)
+
+
+def cmd_setup(args: Any) -> int:
+    out = print
+    values: dict[str, Any] = {}
+    if args.planner == "colab":
+        values["provider"] = COLAB_PROVIDER
+    elif args.planner:
+        values["provider"] = args.planner
+    if args.decider:
+        values["decider"] = args.decider
+    if args.gemini_link is not None:
+        values["gemini_link"] = bool(args.gemini_link)
+    if args.wake:
+        values["gemini_link_wake"] = args.wake
+    if args.local_voice:
+        values["stt"] = "parakeet:v3"
+    if values and not args.check_only:
+        try:
+            path = write_settings(values, Path(args.config).expanduser() if args.config else None)
+        except Exception as exc:
+            out(f"error: could not write the config: {exc}")
+            return 1
+        out(f"Saved to {path}:")
+        for key, value in values.items():
+            out(f"  {key} = {_toml_value(value)}")
+        out("")
+    out("Checks:")
+    ok = True
+    if args.planner == "colab" or (values.get("provider", "").startswith("colab:")):
+        ok = bool(check_colab(out)) and ok
+    if values.get("gemini_link", False) or args.check_only:
+        ok = bool(check_gemini(out)) and ok
+    out("")
+    out("Next:")
+    out("  1. Restart the Freefall app (or run `freefall serve`) so the brain reads the new settings.")
+    out("  2. Teach Gemini once: `freefall gemini-link prime`, paste it into a Gemini chat or Saved info.")
+    out('  3. Say or type to Gemini: "Freefall, open Safari and search for the weather".')
+    out("     Without the app: `freefall gemini-link --provider colab:qwen3.5-35b-a3b` in a terminal.")
+    out("  Try a dry run first: freefall run --dry-run --provider colab:qwen3.5-35b-a3b --text 'open Safari'")
+    return 0 if ok else 1
+
+
+def add_parser(sub: Any) -> Any:
+    p = sub.add_parser(
+        "setup",
+        help="one-step setup: Qwen in your Colab as planner + the Gemini desktop app as voice front end",
+    )
+    p.add_argument(
+        "--planner",
+        default="colab",
+        help="'colab' (Qwen3.5-35B-A3B in your Colab, default), any provider spec, or '' to keep the current one",
+    )
+    p.add_argument("--decider", default="local", help="safety decider (default local: no API key needed)")
+    link = p.add_mutually_exclusive_group()
+    link.add_argument("--gemini-link", dest="gemini_link", action="store_true", default=True)
+    link.add_argument("--no-gemini-link", dest="gemini_link", action="store_false")
+    p.add_argument("--wake", default="", help="comma-separated wake words for Gemini Link")
+    p.add_argument("--local-voice", action="store_true", help="also use on-device speech-to-text (parakeet:v3)")
+    p.add_argument("--config", default="", help="config file to write (default ~/.config/freefall/config.toml)")
+    p.add_argument("--check-only", action="store_true", help="only run the checks; change nothing")
+    p.set_defaults(func=cmd_setup)
+    return p
