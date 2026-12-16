@@ -8,6 +8,7 @@ and Linux: help wanted) on the public repo. Fix the cause, then delete the line.
 
 from __future__ import annotations
 
+import os
 import sys
 
 import pytest
@@ -64,6 +65,25 @@ WINDOWS_KNOWN_FAILURES: dict[str, str] = {
     # tests/test_windows_control.py
     "tests/test_windows_control.py::test_windows_serve_and_bridge_end_to_end": "known gap: times out on the hosted Windows runner; needs a real Windows machine",
 }
+
+
+def _ci_failure_annotation(report: pytest.TestReport | pytest.CollectReport) -> None:
+    """Expose failed tests as GitHub Actions annotations (logs need sign-in)."""
+    if os.environ.get("GITHUB_ACTIONS") != "true" or not report.failed:
+        return
+    nodeid = getattr(report, "nodeid", "") or getattr(report, "fspath", "")
+    path, _, name = str(nodeid).partition("::")
+    text = getattr(report, "longreprtext", None) or str(getattr(report, "longrepr", ""))
+    message = text.replace("%", "%25").replace("\r", "").replace("\n", "%0A")[:2500]
+    print(f"\n::error title=TEST FAILED {name or path} file={path}::{message}", flush=True)
+
+
+def pytest_runtest_logreport(report: pytest.TestReport) -> None:
+    _ci_failure_annotation(report)
+
+
+def pytest_collectreport(report: pytest.CollectReport) -> None:
+    _ci_failure_annotation(report)
 
 
 def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:

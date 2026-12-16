@@ -212,7 +212,11 @@ ci-python: venv
 	@mkdir -p .scratch/coverage
 	$(PY) -m coverage run -m pytest $(PYTEST_ARGS)
 	@echo "line coverage (%), floor $(COV_FAIL_UNDER):"
-	$(PY) -m coverage report --format=total --fail-under=$(COV_FAIL_UNDER)
+	@$(PY) -m coverage report --format=total --fail-under=$(COV_FAIL_UNDER) || { \
+		rc=$$?; \
+		echo "::error title=coverage below floor::total $$($(PY) -m coverage report --format=total) floor $(COV_FAIL_UNDER)"; \
+		$(PY) -m coverage report --skip-covered --sort=cover | tail -20; \
+		exit $$rc; }
 
 # Clippy with warnings as errors (also for the Windows backends from macOS and
 # Linux), then every client test, end to end against the real brain.
