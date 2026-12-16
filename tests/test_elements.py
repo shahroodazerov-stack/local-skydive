@@ -87,7 +87,7 @@ def test_element_lines_are_rejected_without_a_usable_table():
     for line, why in [
         ("press #2", "no element table"),  # no table this turn
         ("press #9", "no element #9"),
-        ("press #2 left", "no options"),
+        ("press #2 right", "no options"),
         ("rightclick #2", "no options"),
         ("type #1 Jev", "quoted text"),
         ("focus 3", "needs #N"),
@@ -421,3 +421,13 @@ def test_client_clock_mapping_needs_both_clocks():
     assert client_to_session(None, f) is None
     assert client_to_session(4.5, None) is None
     assert client_to_session(4.5, Frame(b"", 1, 1, 10.0)) is None
+
+
+def test_element_click_accepts_the_default_options_spelled_out():
+    # Qwen3.5-35B-A3B wrote "click #2 left x1": the coordinate form's defaults.
+    t = table(FIELD, SEARCH, SEND)
+    for line in ("click #2 left x1", "click #2 left", "press #2 x1", "click #2 LEFT"):
+        p = parse_line(line, elements=t)
+        assert isinstance(p, Command) and p.verb == "el_press" and p.args["el"] == 2, line
+    for line in ("click #2 right", "click #2 x2", "click #2 left x2", "click #2 now"):
+        assert isinstance(parse_line(line, elements=t), Rejected), line
