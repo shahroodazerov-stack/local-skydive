@@ -104,6 +104,7 @@ Every setting also works as an environment variable, e.g. `FREEFALL_GEMINI_LINK=
 
 | Symptom | Fix |
 |---|---|
+| Voice mode does nothing | Run `freefall gemini-link check --voice` and say "Freefall, open Safari". It prints every sentence the Mac heard, whether it counted as a task, and the reason when nothing came through (no microphone permission, wrong input device, no wake word, no speech model). It runs nothing on screen. |
 | `the Gemini app is not running` | Open Gemini. The brain keeps waiting and starts by itself. |
 | `Accessibility permission is off for this process` | Allow the Freefall app (or your terminal) in System Settings > Privacy & Security > Accessibility, then restart it. |
 | `check` reads 0 text blocks | Open a chat window (not just the menu bar). If AX still reads nothing, allow Screen Recording so OCR can work, or try `--source ocr`. |

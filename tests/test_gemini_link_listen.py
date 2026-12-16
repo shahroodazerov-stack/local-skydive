@@ -519,3 +519,39 @@ def test_a_quiet_room_is_not_reported():
     mic = MicTriggers(ScriptedSTT(), TriggerParser(), link.offer, say=said.append)
     asyncio.run(mic.run(chunks_of(noise)))
     assert not any("only silence" in s for s in said)
+
+
+def _voice_check(pcm, *texts, seconds=30.0):
+    lines = []
+    cfg = types.SimpleNamespace(gemini_link_wake="")
+    code = asyncio.run(
+        gl.voice_check(cfg, seconds=seconds, out=lines.append, chunks=chunks_of(pcm), stt=ScriptedSTT(*texts))
+    )
+    return code, "\n".join(lines)
+
+
+def test_voice_check_reports_the_task_it_would_run():
+    code, text = _voice_check(speech(2), "Freefall.", "Open Safari.")
+    assert code == 0
+    assert 'heard: "Freefall." -> wake word, waiting' in text
+    assert "would run: Open Safari" in text
+
+
+def test_voice_check_explains_a_silent_microphone():
+    code, text = _voice_check(silence(6), seconds=6)
+    assert code == 1
+    assert text.count("only silence") == 1 and "Privacy & Security > Microphone" in text
+
+
+def test_voice_check_explains_a_missing_wake_word():
+    code, text = _voice_check(speech(1), "Open Safari.")
+    assert code == 1
+    assert 'heard: "Open Safari." -> ignored' in text
+    assert 'no sentence started with "Freefall"' in text
+
+
+def test_voice_check_needs_an_on_device_speech_model():
+    lines = []
+    cfg = types.SimpleNamespace(gemini_link_wake="", stt="openai:whisper-1", gemini_link_stt="openai:whisper-1")
+    assert asyncio.run(gl.voice_check(cfg, out=lines.append)) == 1
+    assert "cannot listen" in lines[0]

@@ -1037,6 +1037,108 @@ async def run_listener(
     return mic
 
 
+VOICE_CHECK_S = 30.0
+
+
+async def voice_check(
+    cfg: Any,
+    *,
+    seconds: float = VOICE_CHECK_S,
+    out: Callable[[str], None] = lambda message: print(message, flush=True),
+    chunks: Any = None,
+    stt: Any = None,
+    parser: TriggerParser | None = None,
+) -> int:
+    """Try Gemini voice mode on this Mac without running anything.
+
+    Checks the speech model, then listens for `seconds`: prints what the Mac
+    heard, whether it was a Freefall task, and, if nothing came through, the
+    likely reason (no microphone permission, wrong input, wake word missed).
+    Returns 0 once a task is heard.
+    """
+    parser = parser or TriggerParser(wake_words(getattr(cfg, "gemini_link_wake", "") or ""))
+    wake = parser.wake_words[0].capitalize()
+    if stt is None:
+        spec, why = listen_stt(cfg)
+        if why is not None:
+            out(f"speech model: cannot listen: {why}")
+            out("fix: freefall setup   (or Freefall app > Settings > Voice: download a speech model)")
+            return 1
+        from .audio.stt import make_stt
+
+        try:
+            stt = make_stt(spec, cfg)
+            warm = getattr(stt, "warm", None)
+            if warm is not None:
+                await warm()
+        except Exception as exc:
+            out(f"speech model: {spec} failed to load: {exc}")
+            return 1
+    out(f"speech model: {stt.name} OK")
+    if chunks is None:
+        from .audio.sources import mic_chunks
+
+        chunks = mic_chunks(16000)
+
+    tasks: list[Trigger] = []
+    level = {"peak": 0, "seen": 0.0}
+
+    async def offer(trig: Trigger) -> None:
+        tasks.append(trig)
+
+    class Check(MicTriggers):
+        async def utterance(self, pcm: bytes, rate: int) -> Trigger | None:
+            before = self.transcribed
+            trig = await super().utterance(pcm, rate)
+            if self.transcribed > before:
+                verdict = (
+                    f"-> task: {trig.task}" if trig else ("-> wake word, waiting" if self.armed_at else "-> ignored")
+                )
+                out(f'heard: "{self.last_text}" {verdict}')
+            return trig
+
+    async def metered() -> Any:
+        import array as _array
+
+        async for pcm, rate in chunks:
+            samples = _array.array("h", pcm[: len(pcm) - len(pcm) % 2])
+            if samples:
+                level["peak"] = max(level["peak"], max(abs(v) for v in samples))
+            level["seen"] += len(pcm) / 2 / rate
+            yield pcm, rate
+            if tasks or level["seen"] >= seconds:
+                return
+
+    said: list[str] = []
+
+    def say(message: str) -> None:
+        said.append(message)
+        out(message)
+
+    mic = Check(stt, parser, offer, say=say)
+    out(f'Now open Gemini voice mode (or not) and say: "{wake}, open Safari"   ({seconds:.0f} s)')
+    try:
+        await mic.run(metered())
+    except Exception as exc:
+        out(f"microphone: could not record: {exc}")
+        out("fix: pip install 'freefall[voice]', and check System Settings > Sound > Input")
+        return 1
+    if tasks:
+        out(f"OK: voice mode works. Saying this to Gemini voice mode would run: {tasks[0].task}")
+        return 0
+    if level["peak"] == 0:
+        if MIC_SILENT_MESSAGE not in said:
+            out(MIC_SILENT_MESSAGE)
+    elif mic.transcribed == 0:
+        out(f"microphone: works (peak level {level['peak']}), but no sentence was heard. Speak closer or louder,")
+        out("or pick the right microphone in System Settings > Sound > Input.")
+    else:
+        out(
+            f'heard speech, but no sentence started with "{wake}". Start with the wake word, e.g. "{wake}, open Safari".'
+        )
+    return 1
+
+
 def wake_words(raw: str | None) -> list[str]:
     words = [w.strip() for w in (raw or "").split(",") if w.strip()]
     return words or list(DEFAULT_WAKE_WORDS)
@@ -1125,6 +1227,16 @@ def cmd_gemini_link(args: Any) -> int:
     if getattr(args, "link_cmd", None) == "prime":
         return cmd_prime(args)
     if getattr(args, "link_cmd", None) == "check":
+        if getattr(args, "voice", False):
+            from .config import load_config
+
+            cfg = load_config()
+            if getattr(args, "stt", ""):
+                cfg.gemini_link_stt = args.stt
+            try:
+                return asyncio.run(voice_check(cfg, seconds=args.seconds))
+            except KeyboardInterrupt:
+                return 130
         return cmd_check(args)
     wake = wake_words(args.wake)
     try:
@@ -1293,5 +1405,11 @@ def add_parser(sub: Any) -> Any:
     lsub.add_parser("prime", help="copy the one-time instruction that teaches Gemini to hand tasks to Freefall")
     chk = lsub.add_parser("check", help="test reading the Gemini app (Accessibility and OCR)")
     chk.add_argument("--verbose", action="store_true", help="print the last lines read")
+    chk.add_argument(
+        "--voice",
+        action="store_true",
+        help='try voice mode: say "Freefall, open Safari" and see what the Mac hears (runs nothing)',
+    )
+    chk.add_argument("--seconds", type=float, default=VOICE_CHECK_S, help="how long --voice listens (default 30)")
     p.set_defaults(func=cmd_gemini_link)
     return p
