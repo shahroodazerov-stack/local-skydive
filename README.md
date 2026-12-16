@@ -385,6 +385,7 @@ freefall colab stop            # stops vLLM and the tunnel in Colab
 freefall colab stop --forget   # also removes the saved profile
 freefall colab doctor          # profile fields (never the key) and endpoint check
 freefall colab bench           # click accuracy and seconds per step on your GPU (dry run, nothing is clicked)
+freefall colab bench --elements  # the same with the accessibility list the Mac app sends (click #N)
 ```
 
 `colab:` and the aliases `qwen-colab:`, `google-colab:` and `colab-qwen:` use the saved profile model, or `qwen3.5-35b-a3b` by default. `FREEFALL_COLAB_BASE_URL`, `FREEFALL_COLAB_API_KEY` and `COLAB_API_KEY` override the saved profile. Thinking is off by default for fast command lines (`colab_think = true` or `FREEFALL_COLAB_THINK=1` turns it on); a server that rejects the optional Qwen sampling fields gets one automatic retry with a plain payload.
