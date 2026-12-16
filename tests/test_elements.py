@@ -429,5 +429,14 @@ def test_element_click_accepts_the_default_options_spelled_out():
     for line in ("click #2 left x1", "click #2 left", "press #2 x1", "click #2 LEFT", "click #2 left 1"):
         p = parse_line(line, elements=t)
         assert isinstance(p, Command) and p.verb == "el_press" and p.args["el"] == 2, line
-    for line in ("click #2 right", "click #2 x2", "click #2 left x2", "click #2 now"):
+    for line in ("click #2 right", "click #2 x2", "click #2 left x2", "click #2 hold"):
+        assert isinstance(parse_line(line, elements=t), Rejected), line
+
+
+def test_press_accepts_a_label_after_the_id():
+    t = table(FIELD, SEARCH, SEND)
+    for line in ('click #2 "Search"', "click #2 Search", 'press #2 left "Search"', "click #2 [left]"):
+        p = parse_line(line, elements=t)
+        assert isinstance(p, Command) and p.verb == "el_press" and p.raw == "press #2", line
+    for line in ("click #2 right", "click #2 double", "click #2 shift", "click #2 x2", "click #2 3"):
         assert isinstance(parse_line(line, elements=t), Rejected), line

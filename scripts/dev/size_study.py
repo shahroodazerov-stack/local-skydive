@@ -32,6 +32,7 @@ def main() -> int:
         clickbench.only_of(args),
         verbose=args.verbose,
         save=args.save,
+        elements=args.elements,
     )
     return 0
 

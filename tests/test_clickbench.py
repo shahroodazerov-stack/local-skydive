@@ -40,3 +40,29 @@ def test_colab_bench_without_an_endpoint_says_what_to_do(tmp_path, monkeypatch, 
     monkeypatch.delenv("FREEFALL_COLAB_BASE_URL", raising=False)
     assert main(["colab", "bench", "--profile", str(tmp_path / "none.json")]) == 1
     assert "No Colab profile" in capsys.readouterr().out
+
+
+def test_accessibility_list_mode_scores_the_chosen_element():
+    from freefall.providers.fake import FakeProvider
+
+    widgets: list[dict] = []
+    clickbench.desktop(widgets)
+    save = next(n for n, w in enumerate(widgets, 1) if w["title"] == "Save")
+    providers = []
+
+    def make():
+        providers.append(FakeProvider(script=f'click #{save}\ndone "ok"\n'))
+        return providers[-1]
+
+    lines = []
+    results = clickbench.run(make, [1024], ["btn-Save", "btn-Cancel"], out=lines.append, elements=True)
+    assert results[0]["hits"] == 1 and results[0]["elements"] is True, lines
+    assert "1024 px with the accessibility list: 1/2 clicks hit" in lines[-1]
+    prompt = str(providers[0].calls[0]["messages"])
+    assert f"#{save}" in prompt and "Save" in prompt  # the planner saw the list
+
+
+def test_element_payload_scales_to_the_frame():
+    payload = clickbench.element_payload([{"role": "AXButton", "title": "OK", "box": (100, 200, 300, 260)}], 1024, 640)
+    (el,) = payload["elements"]
+    assert (el["x"], el["y"], el["w"], el["h"]) == (80, 160, 160, 48) and payload["frame"] == [1024, 640]

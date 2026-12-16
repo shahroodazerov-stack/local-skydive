@@ -145,6 +145,7 @@ def cmd_strata(args: Any) -> int:
             clickbench.edges_of(args),
             clickbench.only_of(args),
             verbose=args.verbose,
+            elements=args.elements,
         )
         print(clickbench.VERDICT)
         return 0

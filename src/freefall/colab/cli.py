@@ -156,7 +156,9 @@ def _cmd_bench(args: argparse.Namespace) -> int:
             return get_provider("colab:", cfg)
 
     print("Colab click benchmark (dry run on a drawn test screen; nothing is clicked):")
-    results = clickbench.run(make, clickbench.edges_of(args), clickbench.only_of(args), verbose=args.verbose)
+    results = clickbench.run(
+        make, clickbench.edges_of(args), clickbench.only_of(args), verbose=args.verbose, elements=args.elements
+    )
     print(clickbench.VERDICT)
     return 0 if results and all(r["hits"] for r in results) else 1
 

@@ -323,6 +323,25 @@ def _label(tail: str) -> str | None:
     return text
 
 
+_PRESS_DEFAULTS = {"left", "x1", "1", "[left]", "[x1]"}
+_PRESS_CHANGING = {"right", "middle", "x2", "x3", "2", "3", "double", "twice", "triple"}
+
+
+def _plain_press_tail(tail: str) -> bool:
+    """What may follow `press #N`: the defaults spelled out, then an optional label."""
+    words = tail.split()
+    while words and words[0].lower() in _PRESS_DEFAULTS:
+        words.pop(0)
+    rest = " ".join(words)
+    if not rest or _label(rest):
+        return True
+    return all(
+        w.lower().strip("\"'[]") not in _PRESS_CHANGING | _CLICK_CHANGING_WORDS
+        and re.fullmatch(r"[\"'“‘]?[^\W\d_][\w'’.-]*[\"'”’]?", w)
+        for w in words
+    )
+
+
 def _element_line(verb: str, verb_raw: str, verb_word: str, rest: str, raw: str, index: int, elements) -> Parsed | None:
     """`press #N`, `click #N`, `type #N "text"`, `focus #N`, `point #N "label"`."""
 
@@ -345,7 +364,8 @@ def _element_line(verb: str, verb_raw: str, verb_word: str, rest: str, raw: str,
     elif verb in {"press", "click"}:
         # Models copy the coordinate form's options ("click #2 left x1",
         # seen from Qwen3.5-35B-A3B): the defaults spelled out are a plain press.
-        if verb_raw in {"rightclick", "right_click"} or not set(tail.lower().split()) <= {"left", "x1", "1"}:
+        # A label after the id ('click #14 "Applications"') only names it.
+        if verb_raw in {"rightclick", "right_click"} or not _plain_press_tail(tail):
             return bad("press #N takes no options; use coordinates for right or multiple clicks")
         kind = "el_press"
     elif verb == "focus":
