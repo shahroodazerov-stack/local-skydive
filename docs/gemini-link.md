@@ -49,6 +49,7 @@ Rules that keep it predictable:
 - **Each line runs once.** A message that scrolls away and back is not run again. Saying the same command again ("Freefall, scroll down" twice) runs it again.
 - **One task at a time.** A task that arrives while another runs is queued (up to 8) and starts when the first finishes.
 - **The prompt box is ignored.** Text you are still typing in Gemini's input field never runs.
+- **No double runs from Gemini's echo.** If you say "Freefall, open Safari" and Gemini also answers `FREEFALL: open Safari`, it runs once: a similar task from the other side within 30 seconds counts as the same request. (Gemini's marker is the capitalised `FREEFALL:`; your words are everything else.) The priming text also asks Gemini to stay quiet when you already used the wake word, and Gemini repeating the priming example never runs.
 - **Your app comes back to the front.** Gemini Link remembers the app you were working in before you switched to Gemini and brings it back to the front just before the task starts, so the planner sees your work, not the Gemini window. Gemini is not hidden or closed, so a voice session keeps going. Turn this off with `--no-refocus` or `gemini_link_refocus = false`.
 
 ## Voice mode

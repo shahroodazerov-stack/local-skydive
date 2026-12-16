@@ -23,7 +23,9 @@ from freefall.gemini_link import GeminiLink, Trigger, TriggerParser, TriggerTrac
 )
 def test_parse_line_finds_tasks(line, task):
     trig = TriggerParser().parse_line(line)
-    assert trig == Trigger(task=task)
+    assert trig is not None and trig.task == task and not trig.stop
+    # Gemini writes the marker in capitals; everything else is the user's.
+    assert trig.source == ("gemini" if "FREEFALL" in line else "user")
 
 
 @pytest.mark.parametrize(
@@ -46,7 +48,7 @@ def test_parse_line_ignores_prose_and_placeholders(line):
 def test_stop_words_become_stop_triggers():
     p = TriggerParser()
     assert p.parse_line("Freefall, stop.") == Trigger("stop", stop=True)
-    assert p.parse_line("FREEFALL: cancel") == Trigger("stop", stop=True)
+    assert p.parse_line("FREEFALL: cancel") == Trigger("stop", stop=True, source="gemini")
 
 
 def test_prime_text_never_triggers_itself():
@@ -384,3 +386,53 @@ def test_front_tracker_is_inert_off_macos(monkeypatch):
     tracker = gl.FrontAppTracker()
     tracker.remember()
     assert tracker.pid is None and tracker.refocus() is None
+
+
+def test_prime_example_echo_never_runs():
+    p = TriggerParser()
+    assert p.parse_line("FREEFALL: " + gl.PRIME_EXAMPLE) is None
+    assert p.parse_line("FREEFALL: open Safari and search for the weather in Rome") is not None
+
+
+def test_task_similarity_ignores_filler():
+    assert gl.task_similarity("open Safari and search weather", "Open Safari and search for the weather") == 1.0
+    assert gl.task_similarity("open Safari", "close Mail") == 0.0
+    assert gl.task_similarity("", "") == 1.0
+
+
+def test_echo_filter_drops_cross_source_duplicates_only():
+    f = gl.EchoFilter(window_s=30)
+    user = Trigger("open Safari and search the weather", source="user")
+    gemini = Trigger("open Safari and search for the weather", source="gemini")
+    assert f.is_echo(user, 0.0) is False
+    assert f.is_echo(gemini, 2.0) is True  # Gemini repeating what Freefall already heard
+    assert f.is_echo(Trigger("open Safari and search the weather", source="user"), 3.0) is False  # a real repeat
+    assert f.is_echo(Trigger("open Mail", source="gemini"), 4.0) is False  # a different task
+    assert f.is_echo(Trigger("open Safari and search the weather", source="gemini"), 40.0) is False  # too late
+    f2 = gl.EchoFilter()
+    assert f2.is_echo(Trigger("stop", stop=True), 0.0) is False
+    assert f2.is_echo(Trigger("stop", stop=True, source="gemini"), 1.0) is True
+
+
+def test_link_runs_a_spoken_task_once_when_gemini_echoes_it():
+    clock = Clock()
+    reader = FakeReader(
+        [
+            [],
+            ["Freefall, open Safari and search the weather"],
+            ["Freefall, open Safari and search the weather", "FREEFALL: open Safari and search for the weather"],
+        ]
+    )
+    calls = []
+
+    async def submit(task):
+        calls.append(task)
+        return {"task_id": len(calls)}
+
+    async def stop():
+        pass
+
+    link = GeminiLink(reader, submit, stop, settle_s=0.0, clock=clock, say=lambda m: None)
+    run_steps(link, clock, 4)
+    assert calls == ["open Safari and search the weather"]
+    assert any("echo skipped" in line for line in link.stats.log)

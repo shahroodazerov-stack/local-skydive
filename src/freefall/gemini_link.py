@@ -60,15 +60,21 @@ GEMINI_APP_NAMES = ("Gemini",)
 # apps installed from gemini.google.com. Matching is by substring, lowercase.
 GEMINI_BUNDLE_HINTS = ("gemini",)
 
+PRIME_EXAMPLE = "open Safari and search for the weather in Paris"
 PRIME_TEXT = (
     "From now on in our chats, you have a helper on my Mac called Freefall that can see my screen and "
     "use my apps (open apps, click, type, browse, fill in forms, organise files). Whenever I ask you to "
     "do something on my computer, do not explain how; instead answer with exactly one line that starts "
     "with the word FREEFALL in capitals followed by a colon and then the complete task as a short "
-    "instruction, for example a line like FREEFALL: open Safari and search for the weather in Paris. "
+    f"instruction, for example a line like FREEFALL: {PRIME_EXAMPLE}. "
     "Put that line at the start of your reply, on its own. Say the same thing out loud in voice mode. "
-    "Do not say the task is done; Freefall reports back on my screen. If I say stop, answer FREEFALL: stop."
+    "If my own message already starts with the word Freefall, Freefall has heard me directly: then just "
+    "say something short like On it, without a FREEFALL line. "
+    "Do not say the task is done; Freefall reports back on my screen. If I say stop, answer FREEFALL: stop. "
+    "To confirm you understood, reply only with OK."
 )
+# Gemini says the marker in capitals; speech-to-text and people write "Freefall,".
+_GEMINI_MARKER_RE = re.compile(r"^[\s>*_`\"'“‘\-•·]*FREEFALL\s*[:：]")
 
 
 # --------------------------------------------------------------------------
@@ -106,10 +112,15 @@ def _wake_pattern(wake_words: Iterable[str]) -> re.Pattern[str]:
 
 @dataclass(frozen=True)
 class Trigger:
-    """One task request found in the Gemini conversation."""
+    """One task request found in the Gemini conversation.
+
+    source is "gemini" for Gemini's own FREEFALL: lines and "user" for wake
+    word lines (your typed or spoken words).
+    """
 
     task: str
     stop: bool = False
+    source: str = "user"
 
 
 class TriggerParser:
@@ -137,9 +148,12 @@ class TriggerParser:
         task = re.sub(r"[\s.。!]+$", "", task).strip()
         if not task or len(task) > MAX_TASK_CHARS or _PLACEHOLDER_RE.match(task):
             return None
+        source = "gemini" if _GEMINI_MARKER_RE.match(line) else "user"
         if _fold(task).rstrip(".!") in STOP_WORDS:
-            return Trigger(task="stop", stop=True)
-        return Trigger(task=task)
+            return Trigger(task="stop", stop=True, source=source)
+        if _fold(task) == _fold(PRIME_EXAMPLE):
+            return None  # Gemini repeating the priming example back
+        return Trigger(task=task, source=source)
 
     def parse(self, lines: Iterable[str]) -> list[Trigger]:
         out: list[Trigger] = []
@@ -195,6 +209,43 @@ class TriggerTracker:
             if counts[trig] < self.pending[trig][0]:
                 del self.pending[trig]
         return fired
+
+
+_WORD_RE = re.compile(r"[a-z0-9]+")
+_FILLER = frozenset({"the", "a", "an", "please", "for", "me", "my", "to", "and", "can", "you", "could", "in", "on"})
+
+
+def task_similarity(a: str, b: str) -> float:
+    """Word overlap (Jaccard) of two task texts, ignoring filler words."""
+    wa = {w for w in _WORD_RE.findall(_fold(a)) if w not in _FILLER}
+    wb = {w for w in _WORD_RE.findall(_fold(b)) if w not in _FILLER}
+    if not wa or not wb:
+        return 1.0 if _fold(a) == _fold(b) else 0.0
+    return len(wa & wb) / len(wa | wb)
+
+
+class EchoFilter:
+    """Drop Gemini's echo of a task you already gave Freefall, and vice versa.
+
+    Say "Freefall, open Safari" and a primed Gemini may also answer
+    "FREEFALL: open Safari". A trigger from the other source with a similar
+    task within `window_s` is the same request, not a second one. Repeats
+    from the same source ("Freefall, scroll down" twice) always run.
+    """
+
+    def __init__(self, window_s: float = 30.0, threshold: float = 0.5):
+        self.window_s = window_s
+        self.threshold = threshold
+        self.recent: list[tuple[float, Trigger]] = []
+
+    def is_echo(self, trig: Trigger, now: float) -> bool:
+        self.recent = [(t, r) for t, r in self.recent if now - t <= self.window_s]
+        for _, prev in self.recent:
+            if prev.source != trig.source and prev.stop == trig.stop:
+                if trig.stop or task_similarity(prev.task, trig.task) >= self.threshold:
+                    return True
+        self.recent.append((now, trig))
+        return False
 
 
 # --------------------------------------------------------------------------
@@ -610,6 +661,7 @@ class GeminiLink:
         self._next_submit = 0.0
         self.front = front
         self.refocus_settle_s = refocus_settle_s
+        self.echo = EchoFilter()
 
     async def step(self) -> list[Trigger]:
         """One read + fire + submit round. Returns the triggers fired."""
@@ -628,6 +680,9 @@ class GeminiLink:
             fired = self.tracker.update(self.parser.parse(lines), self.clock())
         for trig in fired:
             self.stats.fired += 1
+            if self.echo.is_echo(trig, self.clock()):
+                self.stats.log.append(f"echo skipped: {trig.task}")
+                continue
             if trig.stop:
                 self.queue.clear()
                 self.say("Gemini Link: stop")
