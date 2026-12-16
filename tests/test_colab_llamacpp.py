@@ -220,7 +220,8 @@ def test_start_llama_writes_private_key_file(monkeypatch, tmp_path):
     )
     assert boot.start_llama(["/bin/llama-server", "-m", "x"], "sekret").pid == 55
     assert (tmp_path / "key").read_text().strip() == "sekret"
-    assert oct((tmp_path / "key").stat().st_mode & 0o777) == "0o600"
+    if boot.os.name == "posix":  # the bootstrap runs in Linux Colab; Windows has no 0600
+        assert oct((tmp_path / "key").stat().st_mode & 0o777) == "0o600"
     assert "sekret" not in " ".join(seen["argv"])
     assert (tmp_path / "pid").read_text() == "55"
 
