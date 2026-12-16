@@ -318,3 +318,18 @@ def test_start_in_brain_is_off_outside_macos(monkeypatch, capsys):
     monkeypatch.setattr(gl.sys, "platform", "linux")
     assert gl.start_in_brain(lambda *a, **k: None, types.SimpleNamespace()) is None
     assert "macOS only" in capsys.readouterr().out
+
+
+def test_doctor_line_for_gemini_link(mac, monkeypatch):
+    from freefall.cli import gemini_link_line
+
+    on = types.SimpleNamespace(gemini_link=True)
+    mac.ax_tree = {}
+    assert gemini_link_line(on) == "on; Gemini app running, readable"
+    mac.apps = mac.apps[:1]
+    assert gemini_link_line(types.SimpleNamespace()).endswith("the Gemini app is not running")
+    monkeypatch.setattr(gl.sys, "platform", "linux")
+    import freefall.cli as cli
+
+    monkeypatch.setattr(cli.sys, "platform", "linux")
+    assert gemini_link_line(on) == "on; macOS only"

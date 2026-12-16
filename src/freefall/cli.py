@@ -603,6 +603,23 @@ def _port_open(host: str, port: int) -> bool:
         return s.connect_ex((host, port)) == 0
 
 
+def gemini_link_line(cfg) -> str:
+    """One doctor line about Gemini Link; never raises."""
+    state = "on" if getattr(cfg, "gemini_link", False) else "off (freefall setup, or gemini_link = true)"
+    if sys.platform != "darwin":
+        return f"{state}; macOS only"
+    try:
+        from .gemini_link import AutoReader, find_gemini_process
+
+        proc = find_gemini_process()
+        if proc is None:
+            return f"{state}; the Gemini app is not running"
+        why = AutoReader().available()
+        return f"{state}; Gemini app running, " + ("readable" if why is None else f"not readable: {why}")
+    except Exception as exc:
+        return f"{state}; check failed ({type(exc).__name__})"
+
+
 def cmd_doctor(args) -> int:
     cfg = _config_from_args(args)
     print(f"freefall {__version__} doctor\n")
@@ -659,6 +676,8 @@ def cmd_doctor(args) -> int:
         print(f"  {colab_state.get('base_url')} ({colab_state.get('model')}): {label} - {colab_state.get('detail')}")
     else:
         print("  not configured (freefall colab start, or freefall colab connect --url ... --api-key ...)")
+    print("\nGemini Link (Gemini desktop app starts tasks):")
+    print(f"  {gemini_link_line(cfg)}")
     print(f"\nConfigured: provider={cfg.provider} decider={cfg.decider} stt={cfg.stt}")
     selection = (None, None) if sys.platform == "win32" else app_selection()
     for line in selected_key_report(cfg, *selection):

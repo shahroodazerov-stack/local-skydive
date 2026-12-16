@@ -89,6 +89,10 @@ Every setting also works as an environment variable, e.g. `FREEFALL_GEMINI_LINK=
 | A task does not start | `Gemini Link: could not start ...` in the brain log says why: usually the app is not connected, or the mode does not allow acting. Try `--print-only` to see what is parsed. |
 | Tasks start twice | Possible only if the exact same line appears twice in the chat; that is treated as a repeated command. |
 
+## Why Gemini routes the task and Qwen does the clicking
+
+Gemini Link uses Gemini for what the Mac app is good at, and what your Gemini plan pays for: understanding you, by voice or text. The step-by-step screen work (see the screen, decide where to click, check the result, repeat) needs a model Freefall can call many times a second with screenshots, which the Gemini app does not offer. Driving the Gemini app's own window for every step (paste a screenshot, wait for the answer, read it back) would take several seconds per click, cover your screen with Gemini on every step, and break whenever the app's layout changes. So the fast loop runs on your own model, ideally Qwen in your Colab, and Gemini decides *what* to do. If you prefer Gemini to plan each step and have a Gemini API key, use a Gemini provider (`gemini:` or `gemini-computer-use:`), or connect Gemini on the web through `freefall gemini-bridge`.
+
 ## Privacy
 
 Gemini Link reads the visible Gemini conversation on your Mac to find task lines. The text is not stored or sent anywhere by the link; only the task text is passed to Freefall's own brain, which then plans with your configured planner (for Colab Qwen: screen frames go to your Colab runtime). What you tell Gemini goes to Google under your account, as always.
